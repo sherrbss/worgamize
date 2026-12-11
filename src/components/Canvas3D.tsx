@@ -1,0 +1,727 @@
+"use client";
+
+import { Edges, OrbitControls, useTexture } from "@react-three/drei";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
+import { Component, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { displayUrl } from "@/lib/assets";
+import { useCatalog } from "@/lib/catalog";
+import {
+  Box3,
+  CanvasTexture,
+  Mesh,
+  MeshBasicMaterial,
+  PlaneGeometry,
+  Quaternion,
+  Raycaster,
+  RepeatWrapping,
+  SRGBColorSpace,
+  Sprite,
+  Vector2,
+  Vector3,
+  type Camera,
+  type Intersection,
+} from "three";
+import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
+import { computeGaps, formatLength, frameInsets, measureColor, photoIsFramed, seamTone, settlePosition, tvBox } from "@/lib/geometry";
+import { currentPrintDrag, endPrintDrag, printIdFromDrop, subscribePrintDrag } from "@/lib/print-drag";
+import { useProject } from "@/lib/project";
+import type { BlankItem, CabinetItem, Gap, Guide, PhotoItem, ShelfItem, TvItem, Wall, WallItem, WindowItem } from "@/lib/types";
+
+let hangPrintAt: (clientX: number, clientY: number, id: string) => void = () => {};
+
+export default function Canvas3D() {
+  const { wall } = useProject();
+  const draggingPrint = useSyncExternalStore(subscribePrintDrag, currentPrintDrag, () => null);
+  return (
+    <div className="relative h-full min-h-0 bg-[#e6e1d6]">
+      <Canvas
+        shadows
+        dpr={[1, 1.75]}
+        camera={{
+          position: [wall.width * 0.58, wall.height * 0.38, Math.max(wall.width, wall.height) * 1.65],
+          fov: 32,
+          near: 0.1,
+          far: 8000,
+        }}
+        gl={{ antialias: true }}
+      >
+        <color attach="background" args={["#e4dfd6"]} />
+        <Suspense fallback={null}>
+          <Room />
+        </Suspense>
+      </Canvas>
+      {draggingPrint ? (
+        <div
+          className="absolute inset-0 z-10"
+          onDragOver={(event) => {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "copy";
+          }}
+          onDrop={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const id = printIdFromDrop(event.dataTransfer);
+            endPrintDrag();
+            if (id) hangPrintAt(event.clientX, event.clientY, id);
+          }}
+        />
+      ) : null}
+      <p className="pointer-events-none absolute bottom-3 left-3 z-20 text-[11px] text-[#746d64]">
+        {draggingPrint ? "Drop on the wall to hang this print" : "Drag a piece to move it · drag empty space to look around"}
+      </p>
+    </div>
+  );
+}
+
+function Room() {
+  const project = useProject();
+  const catalog = useCatalog();
+  const controls = useRef<OrbitControlsImpl>(null);
+  const [guides, setGuides] = useState<Guide[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const drag = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
+  const plane = useMemo(() => new Mesh(new PlaneGeometry(1, 1), new MeshBasicMaterial()), []);
+  const raycaster = useMemo(() => new Raycaster(), []);
+  const pointer = useMemo(() => new Vector2(), []);
+  const pieceBox = useMemo(() => new Box3(), []);
+  const { camera, gl } = useThree();
+  const projectRef = useRef(project);
+  const catalogRef = useRef(catalog);
+  const itemsRef = useRef(project.items);
+  const wallRef = useRef(project.wall);
+  const unitRef = useRef(project.unit);
+  const domRef = useRef<HTMLCanvasElement | null>(null);
+
+  useLayoutEffect(() => {
+    projectRef.current = project;
+    catalogRef.current = catalog;
+    itemsRef.current = project.items;
+    wallRef.current = project.wall;
+    unitRef.current = project.unit;
+    domRef.current = gl.domElement;
+    hangPrintAt = (clientX, clientY, id) => {
+      const print = catalogRef.current.prints.find((entry) => entry.id === id);
+      if (!print) return;
+      placePlane(plane, wallRef.current);
+      const hit = hitWall({ clientX, clientY }, gl.domElement, camera, raycaster, pointer, plane);
+      if (!hit) return;
+      projectRef.current.hangPrint(print, hit.x, hit.y);
+    };
+    return () => {
+      hangPrintAt = () => {};
+    };
+  });
+
+  useEffect(() => {
+    camera.position.set(
+      project.wall.width * 0.58,
+      project.wall.height * 0.38,
+      Math.max(project.wall.width, project.wall.height) * 1.65,
+    );
+    camera.lookAt(project.wall.width / 2, project.wall.height * 0.46, 0);
+    controls.current?.target.set(project.wall.width / 2, project.wall.height * 0.46, 0);
+    controls.current?.update();
+  }, [camera, project.wall.height, project.wall.width]);
+
+  useEffect(() => {
+    const element = gl.domElement;
+    const move = (event: PointerEvent) => {
+      const active = drag.current;
+      if (!active) return;
+      placePlane(plane, wallRef.current);
+      const hit = hitWall(event, element, camera, raycaster, pointer, plane);
+      if (!hit) return;
+      const current = itemsRef.current.find((item) => item.id === active.id);
+      if (!current) return;
+      const settled = settlePosition(
+        { ...current, x: hit.x - active.offsetX, y: hit.y - active.offsetY },
+        itemsRef.current.filter((item) => item.id !== active.id),
+        wallRef.current,
+        unitRef.current,
+        8,
+        event.altKey,
+      );
+      setGuides(settled.guides);
+      projectRef.current.moveItem(active.id, settled.x, settled.y);
+    };
+    const up = () => {
+      if (!drag.current) return;
+      drag.current = null;
+      setDragging(false);
+      setGuides([]);
+      if (controls.current) controls.current.enabled = true;
+      element.style.cursor = "auto";
+      projectRef.current.discardIfNoChange();
+    };
+    const down = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      if (!pointerHitsPiece(event, element, camera, raycaster, pointer, pieceBox, itemsRef.current)) return;
+      if (controls.current) controls.current.enabled = false;
+    };
+    element.addEventListener("pointerdown", down, true);
+    element.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    return () => {
+      element.removeEventListener("pointerdown", down, true);
+      element.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+  }, [camera, gl, pieceBox, plane, pointer, raycaster]);
+
+  function beginDrag(item: WallItem, event: { nativeEvent: PointerEvent; stopPropagation: () => void }) {
+    event.stopPropagation();
+    const element = domRef.current;
+    if (!element) return;
+    placePlane(plane, wallRef.current);
+    const hit = hitWall(event.nativeEvent, element, camera, raycaster, pointer, plane);
+    if (!hit) return;
+    projectRef.current.commit();
+    projectRef.current.select(item.id);
+    if (controls.current) controls.current.enabled = false;
+    setDragging(true);
+    element.style.cursor = "grabbing";
+    drag.current = { id: item.id, offsetX: hit.x - item.x, offsetY: hit.y - item.y };
+    try {
+      element.setPointerCapture(event.nativeEvent.pointerId);
+    } catch {
+      /* The pointer can already be released. */
+    }
+  }
+
+  const gaps = project.showGaps ? computeGaps(project.items, project.wall) : [];
+  const line = measureColor(project.wall.color);
+
+  return (
+    <>
+      <ambientLight intensity={0.62} />
+      <hemisphereLight args={["#f7f1e6", "#cfc4b4", 0.38]} />
+      <directionalLight
+        position={[project.wall.width * 0.2, project.wall.height * 1.35, project.wall.width * 0.9]}
+        intensity={2.35}
+        castShadow
+        shadow-mapSize-width={2048}
+        shadow-mapSize-height={2048}
+        shadow-camera-near={8}
+        shadow-camera-far={project.wall.width * 5}
+        shadow-camera-left={-project.wall.width}
+        shadow-camera-right={project.wall.width * 1.4}
+        shadow-camera-top={project.wall.height * 1.2}
+        shadow-camera-bottom={-30}
+        shadow-bias={-0.00035}
+      />
+      <mesh
+        rotation={[-Math.PI / 2, 0, 0]}
+        position={[project.wall.width / 2, -0.02, 40]}
+        receiveShadow
+        onPointerDown={(event) => {
+          event.stopPropagation();
+          project.select(null);
+        }}
+      >
+        <planeGeometry args={[project.wall.width * 3.2, project.wall.width * 2.2]} />
+        <meshStandardMaterial color="#d9d2c6" roughness={1} />
+      </mesh>
+      <mesh
+        position={[project.wall.width / 2, project.wall.height / 2, -2]}
+        receiveShadow
+        onPointerDown={(event) => {
+          event.stopPropagation();
+          project.select(null);
+        }}
+      >
+        <boxGeometry args={[project.wall.width, project.wall.height, 4]} />
+        <meshStandardMaterial color={project.wall.color} roughness={0.95} />
+      </mesh>
+      <mesh position={[project.wall.width / 2, 2.1, 0.32]} receiveShadow>
+        <boxGeometry args={[project.wall.width, 4.2, 0.55]} />
+        <meshStandardMaterial color="#f6f3ec" roughness={0.82} />
+      </mesh>
+
+      {project.items.map((item) => (
+        <group
+          key={item.id}
+          onPointerDown={(event) => beginDrag(item, event)}
+          onPointerOver={(event) => {
+            event.stopPropagation();
+            if (!drag.current && domRef.current) domRef.current.style.cursor = "grab";
+          }}
+          onPointerOut={() => {
+            if (!drag.current && domRef.current) domRef.current.style.cursor = "auto";
+          }}
+        >
+          <PieceMesh item={item} selected={item.id === project.selectedId} />
+        </group>
+      ))}
+
+      {guides.map((guide) =>
+        guide.axis === "x" ? (
+          <DimLine key={`x-${guide.at}`} a={[guide.at, 0, 2.2]} b={[guide.at, project.wall.height, 2.2]} color={line} />
+        ) : (
+          <DimLine key={`y-${guide.at}`} a={[0, guide.at, 2.2]} b={[project.wall.width, guide.at, 2.2]} color={line} />
+        ),
+      )}
+      <WallDims wall={project.wall} unit={project.unit} />
+      {project.showGaps ? <GapDims gaps={gaps} unit={project.unit} color={line} selectedId={project.selectedId} /> : null}
+      <OrbitControls
+        ref={controls}
+        enabled={!dragging}
+        enableDamping
+        dampingFactor={0.08}
+        minPolarAngle={0.2}
+        maxPolarAngle={Math.PI / 2 - 0.03}
+        minDistance={20}
+        maxDistance={Math.max(project.wall.width, project.wall.height) * 2.8}
+      />
+    </>
+  );
+}
+
+const PhotoSlot = memo(function PhotoSlot({ item, selected }: { item: PhotoItem; selected: boolean }) {
+  const url = displayUrl(item.assetId);
+  const fallback = <Block item={item} depth={0.35} color="#e4ddd2" selected={selected} />;
+  if (!url) return fallback;
+  return (
+    <Boundary fallback={fallback}>
+      <Suspense fallback={fallback}>
+        <PhotoMesh item={item} url={url} selected={selected} />
+      </Suspense>
+    </Boundary>
+  );
+});
+
+function PhotoMesh({ item, url, selected }: { item: PhotoItem; url: string; selected: boolean }) {
+  const texture = useTexture(url, (loaded) => {
+    loaded.colorSpace = SRGBColorSpace;
+    loaded.needsUpdate = true;
+  });
+  const framed = photoIsFramed(item);
+  const insets = frameInsets(item.width, item.height, framed, item.mat);
+  const openingW = Math.max(0.4, item.width - insets.frame * 2 - insets.mat * 2);
+  const openingH = Math.max(0.4, item.height - insets.frame * 2 - insets.mat * 2);
+  const depth = framed ? 1.15 : 0.28;
+  const color = !framed ? "#f7f4ee" : item.frame === "oak" ? "#8a5732" : item.frame === "white" ? "#f4f0e8" : "#171717";
+  const z = 0.9 + depth / 2;
+
+  return (
+    <group position={[item.x + item.width / 2, item.y + item.height / 2, z]}>
+      <mesh receiveShadow>
+        <boxGeometry args={[item.width, item.height, depth]} />
+        <meshStandardMaterial color={color} roughness={framed && item.frame === "oak" ? 0.5 : 0.8} metalness={framed && item.frame === "black" ? 0.14 : 0} />
+      </mesh>
+      {insets.mat > 0 ? (
+        <mesh position={[0, 0, depth / 2 + 0.012]}>
+          <planeGeometry args={[Math.max(0.2, item.width - insets.frame * 2), Math.max(0.2, item.height - insets.frame * 2)]} />
+          <meshStandardMaterial color="#f6f1e6" roughness={0.95} />
+        </mesh>
+      ) : null}
+      <mesh position={[0, 0, depth / 2 + 0.03]}>
+        <planeGeometry args={[openingW, openingH]} />
+        <meshBasicMaterial map={texture} toneMapped={false} />
+      </mesh>
+      {selected ? <SelectionFrame width={item.width} height={item.height} depth={depth} /> : null}
+    </group>
+  );
+}
+
+function PieceMesh({ item, selected }: { item: WallItem; selected: boolean }) {
+  if (item.type === "photo") return <PhotoSlot item={item} selected={selected} />;
+  if (item.type === "tv") return <TvMesh item={item} selected={selected} />;
+  if (item.type === "window") return <WindowMesh item={item} selected={selected} />;
+  if (item.type === "shelf") return <ShelfMesh item={item} selected={selected} />;
+  if (item.type === "cabinet") return <CabinetMesh item={item} selected={selected} />;
+  return <BlankMesh item={item} selected={selected} />;
+}
+
+function ShelfMesh({ item, selected }: { item: ShelfItem; selected: boolean }) {
+  return <Volume item={item} color={item.color} selected={selected} />;
+}
+
+function CabinetMesh({ item, selected }: { item: CabinetItem; selected: boolean }) {
+  const depth = item.depth;
+  const kick = Math.min(4, item.height * 0.16);
+  const tone = seamTone(item.color);
+  return (
+    <group position={[item.x + item.width / 2, item.y + item.height / 2, 0.9 + depth / 2]}>
+      <VolumeBody item={item} color={item.color} />
+      <mesh position={[0, -item.height / 2 + kick / 2, depth / 2 + 0.04]} castShadow>
+        <boxGeometry args={[item.width, kick, 0.08]} />
+        <meshStandardMaterial color={tone} roughness={0.86} />
+      </mesh>
+      <mesh position={[0, kick * 0.2, depth / 2 + 0.05]}>
+        <boxGeometry args={[0.16, Math.max(0.4, item.height - kick - 1.2), 0.06]} />
+        <meshStandardMaterial color={tone} roughness={0.8} />
+      </mesh>
+      {selected ? <SelectionFrame width={item.width} height={item.height} depth={depth} /> : null}
+    </group>
+  );
+}
+
+function BlankMesh({ item, selected }: { item: BlankItem; selected: boolean }) {
+  const map = useMemo(() => {
+    const texture = hatchTexture().clone();
+    texture.wrapS = RepeatWrapping;
+    texture.wrapT = RepeatWrapping;
+    texture.colorSpace = SRGBColorSpace;
+    texture.repeat.set(Math.max(1, item.width / 8), Math.max(1, item.height / 8));
+    texture.needsUpdate = true;
+    return texture;
+  }, [item.width, item.height]);
+  useEffect(() => () => map.dispose(), [map]);
+  return <Volume item={item} color="#ffffff" map={map} selected={selected} />;
+}
+
+function Volume({
+  item,
+  color,
+  map,
+  selected,
+}: {
+  item: { x: number; y: number; width: number; height: number; depth: number };
+  color: string;
+  map?: CanvasTexture;
+  selected: boolean;
+}) {
+  return (
+    <group position={[item.x + item.width / 2, item.y + item.height / 2, 0.9 + item.depth / 2]}>
+      <VolumeBody item={item} color={color} map={map} />
+      {selected ? <SelectionFrame width={item.width} height={item.height} depth={item.depth} /> : null}
+    </group>
+  );
+}
+
+function VolumeBody({
+  item,
+  color,
+  map,
+}: {
+  item: { width: number; height: number; depth: number };
+  color: string;
+  map?: CanvasTexture;
+}) {
+  return (
+    <mesh castShadow receiveShadow>
+      <boxGeometry args={[item.width, item.height, item.depth]} />
+      <meshStandardMaterial color={color} map={map} roughness={map ? 0.92 : 0.62} />
+    </mesh>
+  );
+}
+
+let hatch: CanvasTexture | null = null;
+
+function hatchTexture() {
+  if (hatch) return hatch;
+  const canvas = document.createElement("canvas");
+  canvas.width = 128;
+  canvas.height = 128;
+  const context = canvas.getContext("2d");
+  if (context) {
+    context.fillStyle = "#f3f0e8";
+    context.fillRect(0, 0, 128, 128);
+    context.strokeStyle = "rgba(125, 120, 112, 0.55)";
+    context.lineWidth = 2;
+    for (let offset = -128; offset < 256; offset += 10) {
+      context.beginPath();
+      context.moveTo(offset, 128);
+      context.lineTo(offset + 128, 0);
+      context.stroke();
+    }
+  }
+  hatch = new CanvasTexture(canvas);
+  hatch.wrapS = RepeatWrapping;
+  hatch.wrapT = RepeatWrapping;
+  hatch.colorSpace = SRGBColorSpace;
+  return hatch;
+}
+
+function TvMesh({ item, selected }: { item: TvItem; selected: boolean }) {
+  const spec = tvBox(item.diagonal);
+  const bezelX = (spec.bezel / spec.width) * item.width;
+  const bezelY = (spec.bezel / spec.height) * item.height;
+  const depth = 2.15;
+  return (
+    <group position={[item.x + item.width / 2, item.y + item.height / 2, 0.9 + depth / 2]}>
+      <mesh castShadow receiveShadow>
+        <boxGeometry args={[item.width, item.height, depth]} />
+        <meshStandardMaterial color="#141414" roughness={0.38} metalness={0.5} />
+      </mesh>
+      <mesh position={[0, 0, depth / 2 + 0.02]}>
+        <planeGeometry args={[Math.max(0.4, item.width - bezelX * 2), Math.max(0.4, item.height - bezelY * 2)]} />
+        <meshStandardMaterial color="#1b242d" roughness={0.2} metalness={0.04} emissive="#0e1620" emissiveIntensity={0.6} />
+      </mesh>
+      {selected ? <SelectionFrame width={item.width} height={item.height} depth={depth} /> : null}
+    </group>
+  );
+}
+
+function WindowMesh({ item, selected }: { item: WindowItem; selected: boolean }) {
+  const casing = 1.5;
+  const depth = 1.15;
+  const openingW = Math.max(0.4, item.width - casing * 2);
+  const openingH = Math.max(0.4, item.height - casing * 2);
+  const sky = useSky();
+  const cols = item.panes === "6" ? 3 : item.panes === "1" ? 1 : 2;
+  const rows = item.panes === "1" || item.panes === "2" ? 1 : 2;
+  return (
+    <group position={[item.x + item.width / 2, item.y + item.height / 2, 0.9]}>
+      <mesh position={[0, 0, 0.2]}>
+        <planeGeometry args={[openingW, openingH]} />
+        <meshBasicMaterial map={sky} toneMapped={false} />
+      </mesh>
+      <mesh position={[0, 0, 0.28]}>
+        <planeGeometry args={[openingW, openingH]} />
+        <meshStandardMaterial color="#e7f1f6" transparent opacity={0.3} roughness={0.04} />
+      </mesh>
+      <FrameBar position={[-item.width / 2 + casing / 2, 0, depth / 2]} size={[casing, item.height, depth]} />
+      <FrameBar position={[item.width / 2 - casing / 2, 0, depth / 2]} size={[casing, item.height, depth]} />
+      <FrameBar position={[0, item.height / 2 - casing / 2, depth / 2]} size={[openingW, casing, depth]} />
+      <FrameBar position={[0, -item.height / 2 + casing / 2, depth / 2]} size={[openingW, casing, depth]} />
+      {Array.from({ length: cols - 1 }, (_, index) => {
+        const x = -openingW / 2 + (openingW / cols) * (index + 1);
+        return <FrameBar key={`v-${index}`} position={[x, 0, 0.78]} size={[0.4, openingH, 0.28]} />;
+      })}
+      {rows > 1 ? <FrameBar position={[0, 0, 0.78]} size={[openingW, 0.4, 0.28]} /> : null}
+      {item.sill ? (
+        <mesh position={[0, -item.height / 2 + 0.45, 1.15]} castShadow>
+          <boxGeometry args={[item.width + 1.6, 1.15, 2]} />
+          <meshStandardMaterial color="#f4f0e8" roughness={0.7} />
+        </mesh>
+      ) : null}
+      {selected ? <SelectionFrame width={item.width} height={item.height} depth={1.6} /> : null}
+    </group>
+  );
+}
+
+function Block({
+  item,
+  depth,
+  color,
+  selected,
+}: {
+  item: { x: number; y: number; width: number; height: number };
+  depth: number;
+  color: string;
+  selected: boolean;
+}) {
+  return (
+    <mesh position={[item.x + item.width / 2, item.y + item.height / 2, 0.9 + depth / 2]}>
+      <boxGeometry args={[item.width, item.height, depth]} />
+      <meshStandardMaterial color={color} />
+      {selected ? <SelectionFrame width={item.width} height={item.height} depth={depth} /> : null}
+    </mesh>
+  );
+}
+
+function FrameBar({ position, size }: { position: [number, number, number]; size: [number, number, number] }) {
+  return (
+    <mesh position={position} castShadow receiveShadow>
+      <boxGeometry args={size} />
+      <meshStandardMaterial color="#f7f4ee" roughness={0.64} />
+    </mesh>
+  );
+}
+
+function SelectionFrame({ width, height, depth }: { width: number; height: number; depth: number }) {
+  return (
+    <mesh>
+      <boxGeometry args={[width + 0.28, height + 0.28, depth + 0.18]} />
+      <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+      <Edges color="#a24b2c" threshold={15} />
+    </mesh>
+  );
+}
+
+function GapDims({
+  gaps,
+  unit,
+  color,
+  selectedId,
+}: {
+  gaps: Gap[];
+  unit: "in" | "cm";
+  color: string;
+  selectedId: string | null;
+}) {
+  return (
+    <>
+      {gaps.map((gap) => {
+        const z = 2.5;
+        const hot = selectedId != null && gap.touches.includes(selectedId);
+        const mid: [number, number, number] =
+          gap.orientation === "h" ? [(gap.x1 + gap.x2) / 2, gap.y1, z] : [gap.x1, (gap.y1 + gap.y2) / 2, z];
+        return (
+          <group key={gap.id}>
+            <DimLine a={[gap.x1, gap.y1, z]} b={[gap.x2, gap.y2, z]} color={hot ? "#a24b2c" : color} />
+            {gap.orientation === "h" ? (
+              <>
+                <DimLine a={[gap.x1, gap.y1 - 0.65, z]} b={[gap.x1, gap.y1 + 0.65, z]} color={color} />
+                <DimLine a={[gap.x2, gap.y2 - 0.65, z]} b={[gap.x2, gap.y2 + 0.65, z]} color={color} />
+              </>
+            ) : (
+              <>
+                <DimLine a={[gap.x1 - 0.65, gap.y1, z]} b={[gap.x1 + 0.65, gap.y1, z]} color={color} />
+                <DimLine a={[gap.x2 - 0.65, gap.y2, z]} b={[gap.x2 + 0.65, gap.y2, z]} color={color} />
+              </>
+            )}
+            <Label position={mid} text={formatLength(gap.distance, unit)} hot={hot} />
+          </group>
+        );
+      })}
+    </>
+  );
+}
+
+function WallDims({ wall, unit }: { wall: Wall; unit: "in" | "cm" }) {
+  const z = 16;
+  return (
+    <>
+      <DimLine a={[0, 0.35, z]} b={[wall.width, 0.35, z]} color="#221f1b" />
+      <DimLine a={[0, 0.35, z - 1.4]} b={[0, 0.35, z + 1.4]} color="#221f1b" />
+      <DimLine a={[wall.width, 0.35, z - 1.4]} b={[wall.width, 0.35, z + 1.4]} color="#221f1b" />
+      <Label position={[wall.width / 2, 0.35, z]} text={formatLength(wall.width, unit)} />
+      <DimLine a={[-7, 0, 1.4]} b={[-7, wall.height, 1.4]} color="#221f1b" />
+      <DimLine a={[-8.2, 0, 1.4]} b={[-5.8, 0, 1.4]} color="#221f1b" />
+      <DimLine a={[-8.2, wall.height, 1.4]} b={[-5.8, wall.height, 1.4]} color="#221f1b" />
+      <Label position={[-7, wall.height / 2, 1.4]} text={formatLength(wall.height, unit)} />
+    </>
+  );
+}
+
+function DimLine({ a, b, color }: { a: [number, number, number]; b: [number, number, number]; color: string }) {
+  const start = new Vector3(...a);
+  const end = new Vector3(...b);
+  const length = start.distanceTo(end);
+  if (length < 0.04) return null;
+  const mid = start.clone().add(end).multiplyScalar(0.5);
+  const quaternion = new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), end.clone().sub(start).normalize());
+  return (
+    <mesh position={mid} quaternion={quaternion} renderOrder={8}>
+      <cylinderGeometry args={[0.04, 0.04, length, 5]} />
+      <meshBasicMaterial color={color} depthTest={false} />
+    </mesh>
+  );
+}
+
+function pieceDepth(item: WallItem) {
+  if (item.type === "tv") return 3.3;
+  if (item.type === "window") return 2.6;
+  if (item.type === "shelf" || item.type === "cabinet" || item.type === "blank") return item.depth + 1.2;
+  return 2.3;
+}
+
+function pointerHitsPiece(
+  event: { clientX: number; clientY: number },
+  element: HTMLCanvasElement,
+  camera: Camera,
+  raycaster: Raycaster,
+  pointer: Vector2,
+  box: Box3,
+  items: WallItem[],
+) {
+  const rect = element.getBoundingClientRect();
+  pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
+  raycaster.setFromCamera(pointer, camera);
+  for (const item of items) {
+    const depth = pieceDepth(item);
+    const padY = item.type === "shelf" ? Math.max(0.15, (2.4 - item.height) / 2) : 0.15;
+    box.min.set(item.x - 0.15, item.y - padY, 0.75);
+    box.max.set(item.x + item.width + 0.15, item.y + item.height + padY, 0.75 + depth);
+    if (raycaster.ray.intersectsBox(box)) return true;
+  }
+  return false;
+}
+
+function Label({ position, text, hot = false }: { position: [number, number, number]; text: string; hot?: boolean }) {
+  const texture = useMemo(() => makeLabelTexture(text, hot), [hot, text]);
+  const ref = useRef<Sprite>(null);
+  useLayoutEffect(() => () => texture.dispose(), [texture]);
+  useFrame(({ camera }) => {
+    const sprite = ref.current;
+    if (!sprite) return;
+    const distance = camera.position.distanceTo(sprite.position);
+    const height = Math.max(2.4, distance * 0.042);
+    const image = texture.image as { width: number; height: number };
+    const aspect = image.width / image.height;
+    sprite.scale.set(height * aspect, height, 1);
+  });
+  return (
+    <sprite ref={ref} position={position} renderOrder={20}>
+      <spriteMaterial map={texture} depthTest={false} transparent />
+    </sprite>
+  );
+}
+
+function makeLabelTexture(text: string, hot: boolean) {
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d");
+  const font = "600 28px ui-monospace, SFMono-Regular, Menlo, monospace";
+  const scratch = document.createElement("canvas").getContext("2d");
+  scratch!.font = font;
+  const width = Math.ceil(scratch!.measureText(text).width + 36);
+  canvas.width = width;
+  canvas.height = 48;
+  if (!context) return new CanvasTexture(canvas);
+  context.font = font;
+  context.fillStyle = hot ? "#a24b2c" : "rgba(255,252,247,0.95)";
+  context.beginPath();
+  context.roundRect(1, 1, width - 2, 46, 23);
+  context.fill();
+  if (!hot) {
+    context.strokeStyle = "rgba(40,30,20,0.12)";
+    context.stroke();
+  }
+  context.fillStyle = hot ? "#fffaf6" : "#221f1b";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillText(text, width / 2, 25);
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  return texture;
+}
+
+function placePlane(plane: Mesh, wall: Wall) {
+  plane.position.set(wall.width / 2, wall.height / 2, 0);
+  plane.scale.set(wall.width, wall.height, 1);
+  plane.updateMatrix();
+  plane.matrixWorld.copy(plane.matrix);
+}
+
+function hitWall(event: { clientX: number; clientY: number }, element: HTMLCanvasElement, camera: Camera, raycaster: Raycaster, pointer: Vector2, plane: Mesh) {
+  const rect = element.getBoundingClientRect();
+  pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
+  raycaster.setFromCamera(pointer, camera);
+  const hits: Intersection[] = [];
+  plane.raycast(raycaster, hits);
+  hits.sort((a, b) => a.distance - b.distance);
+  return hits[0]?.point ?? null;
+}
+
+function useSky() {
+  return useMemo(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 32;
+    canvas.height = 64;
+    const context = canvas.getContext("2d");
+    const texture = new CanvasTexture(canvas);
+    texture.colorSpace = SRGBColorSpace;
+    if (!context) return texture;
+    const gradient = context.createLinearGradient(0, 0, 0, 64);
+    gradient.addColorStop(0, "#b7cfe0");
+    gradient.addColorStop(0.55, "#d7e6ef");
+    gradient.addColorStop(0.56, "#efe4d0");
+    gradient.addColorStop(1, "#e4d0b4");
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, 32, 64);
+    texture.needsUpdate = true;
+    return texture;
+  }, []);
+}
+
+class Boundary extends Component<{ children: ReactNode; fallback: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children;
+  }
+}
