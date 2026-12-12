@@ -1,4 +1,5 @@
-import { clampBox } from "./geometry";
+import { clampBox, occupiedBox, photoIsFramed } from "./geometry";
+import { paletteDistance, toneDistance, type PhotoColors, type Rgb } from "./palette";
 import type { Box, FrameStyle, PhotoItem, Wall, WallItem } from "./types";
 
 export type ArrangeSpacing = "tight" | "balanced" | "open";
@@ -6,15 +7,20 @@ export type ArrangeAlignment = "offset" | "columns" | "aligned";
 export type ArrangeRhythm = "anchor" | "mixed" | "even";
 export type ArrangeFrames = "keep" | "accent" | "varied";
 export type ArrangeSize = "small" | "medium" | "large" | "mixed";
+export type ArrangeStagger = "soft" | "offset" | "wild";
+export type ArrangeBalance = "loose" | "even" | "strict";
 
 export type ArrangeOptions = {
   spacing: ArrangeSpacing;
   alignment: ArrangeAlignment;
   rhythm: ArrangeRhythm;
   frames: ArrangeFrames;
+  stagger?: ArrangeStagger;
+  balance?: ArrangeBalance;
   seed: number;
   size?: ArrangeSize;
   bounds?: Box;
+  colors?: Record<string, PhotoColors>;
 };
 
 const MIN_GAP = 2;
@@ -26,6 +32,12 @@ const GAP: Record<ArrangeSpacing, number> = {
 };
 
 const FRAMES: FrameStyle[] = ["black", "oak", "white"];
+
+const WALL_FRAME: Record<string, Rgb> = {
+  black: [23, 23, 23],
+  oak: [138, 87, 50],
+  white: [244, 240, 232],
+};
 
 export function staysPut(item: WallItem) {
   return item.type !== "photo" || item.locked === true;
@@ -51,7 +63,7 @@ export function printsInArea(items: WallItem[], wall: Wall, bounds: Box, size: A
   if (!region) return [];
   const unlocked = items.filter((item): item is PhotoItem => item.type === "photo" && item.locked !== true);
   const eligible = photosOfSize(unlocked, size);
-  const inside = eligible.filter((photo) => overlapArea(photo, region) > 0);
+  const inside = eligible.filter((photo) => overlapArea(occupiedBox(photo), region) > 0);
   return inside.length ? inside : importsFor(eligible, region);
 }
 
@@ -146,11 +158,6 @@ function orderPhotos(photos: PhotoItem[], rhythm: ArrangeRhythm) {
 
 function varyOrder(photos: PhotoItem[], rhythm: ArrangeRhythm, rng: () => number) {
   if (photos.length < 2) return photos;
-  if (rhythm === "anchor") {
-    const [hero, ...rest] = photos;
-    shuffle(rest, rng);
-    return hero ? [hero, ...rest] : rest;
-  }
   if (rhythm === "even") {
     const copy = [...photos];
     for (let index = 0; index < copy.length - 1; index += 1) {
@@ -158,9 +165,76 @@ function varyOrder(photos: PhotoItem[], rhythm: ArrangeRhythm, rng: () => number
     }
     return copy;
   }
-  const copy = [...photos];
-  shuffle(copy, rng);
-  return copy;
+  if (rhythm === "anchor") {
+    const [hero, ...rest] = photos;
+    return hero ? [hero, ...mixByArea(rest, photos, rng)] : mixByArea(photos, photos, rng);
+  }
+  return mixByArea(photos, photos, rng);
+}
+
+function mixByArea(pool: PhotoItem[], all: PhotoItem[], rng: () => number) {
+  const ranks = areaRanks(all);
+  const buckets = [0, 1, 2].map((cls) => {
+    const group = pool.filter((photo) => ranks.get(photo.id) === cls);
+    shuffle(group, rng);
+    return group;
+  });
+  const out: PhotoItem[] = [];
+  let last = -1;
+  while (buckets.some((group) => group.length)) {
+    const different = buckets.map((group, index) => index).filter((index) => buckets[index].length && index !== last);
+    const available = different.length ? different : buckets.map((group, index) => index).filter((index) => buckets[index].length);
+    const choice = available[Math.floor(rng() * available.length)];
+    const next = buckets[choice].pop();
+    if (!next) break;
+    out.push(next);
+    last = choice;
+  }
+  return out;
+}
+
+const STAGGER_IN: Record<ArrangeStagger, number> = {
+  soft: 4,
+  offset: 8,
+  wild: 14,
+};
+
+function staggerOf(options: ArrangeOptions): ArrangeStagger {
+  return options.stagger ?? "offset";
+}
+
+function balanceOf(options: ArrangeOptions): ArrangeBalance {
+  return options.balance ?? "even";
+}
+
+function minStagger(options: ArrangeOptions) {
+  const base = STAGGER_IN[staggerOf(options)];
+  if (options.alignment === "aligned") return staggerOf(options) === "wild" ? 4 : 1.25;
+  return base;
+}
+
+function coarseClasses(photos: PhotoItem[]) {
+  const ranks = new Map<string, number>();
+  const sorted = [...photos].sort((a, b) => a.width * a.height - b.width * b.height || a.name.localeCompare(b.name));
+  const runs: PhotoItem[][] = [];
+  for (const photo of sorted) {
+    const area = photo.width * photo.height;
+    const run = runs[runs.length - 1];
+    const start = run ? run[0].width * run[0].height : 0;
+    if (!run || area > start * 1.8) runs.push([photo]);
+    else run.push(photo);
+  }
+  const last = Math.max(1, runs.length - 1);
+  runs.forEach((run, index) => {
+    const t = runs.length === 1 ? 0.5 : index / last;
+    const bucket = t < 0.34 ? 0 : t < 0.67 ? 1 : 2;
+    for (const photo of run) ranks.set(photo.id, bucket);
+  });
+  return ranks;
+}
+
+function areaRanks(photos: PhotoItem[]) {
+  return coarseClasses(photos);
 }
 
 function shuffle(photos: PhotoItem[], rng: () => number) {
@@ -196,314 +270,278 @@ function applyFrames(photos: PhotoItem[], mode: ArrangeFrames, rng: () => number
 }
 
 type Rect = { x: number; y: number; width: number; height: number };
-type Axis = "rows" | "columns";
 type Rng = () => number;
 
+const PHI = (1 + Math.sqrt(5)) / 2;
+const FIBONACCI = [1, 1, 2, 3, 5, 8, 13, 21, 34];
+
 function seatPhotos(photos: PhotoItem[], fixed: WallItem[], wall: Wall, preferred: number, options: ArrangeOptions, rng: Rng) {
-  const regions = openRegions(wall, fixed, MIN_GAP);
-  const groups = assignRegions(photos, regions, preferred, rng);
-  const placed = groups.flatMap((group) => layoutRegion(group.photos, group.region, preferred, options, rng));
+  const inset = Math.min(MIN_GAP, wall.width / 6, wall.height / 6);
+  const region = { x: inset, y: inset, width: Math.max(1, wall.width - inset * 2), height: Math.max(1, wall.height - inset * 2) };
+  const placed = spiralPlace(photos, region, fixed, preferred, wall, options, rng);
   return enforce(placed, fixed, wall, MIN_GAP);
 }
 
-function openRegions(wall: Wall, fixed: WallItem[], pad: number) {
-  const blockers = fixed.map((item) => inflate(item, pad));
-  const regions = freeRects(wall, blockers, pad).filter((rect) => rect.width >= 8 && rect.height >= 8);
-  if (regions.length) return regions.sort((a, b) => b.width * b.height - a.width * a.height);
-  const inset = Math.min(pad, wall.width / 4, wall.height / 4);
-  return [{ x: inset, y: inset, width: Math.max(1, wall.width - inset * 2), height: Math.max(1, wall.height - inset * 2) }];
-}
-
-function assignRegions(photos: PhotoItem[], regions: Rect[], gap: number, rng: Rng) {
-  if (regions.length <= 1) return [{ region: regions[0], photos }];
-  const caps = regions.map((region) => capacity(region, photos, gap));
-  const total = caps.reduce((sum, cap) => sum + cap, 0) || 1;
-  const targets = caps.map((cap) => Math.min(cap, Math.floor((photos.length * cap) / total)));
-  let leftover = photos.length - targets.reduce((sum, count) => sum + count, 0);
-  const order = caps.map((cap, index) => index).sort((a, b) => caps[b] - caps[a] || a - b);
-  for (const index of order) {
-    if (leftover <= 0) break;
-    if (targets[index] < caps[index]) {
-      targets[index] += 1;
-      leftover -= 1;
-    }
-  }
-  if (leftover > 0) targets[order[0]] += leftover;
-
-  const start = Math.floor(rng() * regions.length);
-  const assigned: { region: Rect; photos: PhotoItem[] }[] = [];
-  let cursor = 0;
-  for (let step = 0; step < regions.length; step += 1) {
-    const index = (start + step) % regions.length;
-    const count = targets[index];
-    if (count <= 0) continue;
-    assigned.push({ region: regions[index], photos: photos.slice(cursor, cursor + count) });
-    cursor += count;
-  }
-  if (cursor < photos.length && assigned.length) assigned[0].photos = assigned[0].photos.concat(photos.slice(cursor));
-  return assigned.length ? assigned : [{ region: regions[0], photos }];
-}
-
-function capacity(region: Rect, photos: PhotoItem[], gap: number) {
-  const averageW = photos.reduce((sum, photo) => sum + photo.width, 0) / photos.length;
-  const averageH = photos.reduce((sum, photo) => sum + photo.height, 0) / photos.length;
-  const cols = Math.max(1, Math.floor((region.width + gap) / (averageW + gap)));
-  const rows = Math.max(1, Math.floor((region.height + gap) / (averageH + gap)));
-  return Math.max(1, cols * rows);
-}
-
-function layoutRegion(photos: PhotoItem[], region: Rect, preferred: number, options: ArrangeOptions, rng: Rng) {
-  const axis: Axis = options.alignment === "columns" ? "columns" : "rows";
-  for (const gap of [preferred, MIN_GAP]) {
-    const placed = tryLayout(photos, region, gap, axis, options, rng);
-    if (placed) return placed;
-  }
-  return photos.map((photo) => ({ ...photo, x: region.x, y: region.y }));
-}
-
-function tryLayout(photos: PhotoItem[], region: Rect, gap: number, axis: Axis, options: ArrangeOptions, rng: Rng) {
-  const candidates = enumerate(photos, region, gap, axis, options.rhythm);
-  if (!candidates.length) return null;
-  const best = Math.max(...candidates.map((candidate) => candidate.fill));
-  const pool = candidates.filter((candidate) => candidate.fill >= best - 0.12);
-  return placeGroups(pool[Math.floor(rng() * pool.length)].groups, region, gap, axis, options.alignment, rng);
-}
-
-function enumerate(photos: PhotoItem[], region: Rect, gap: number, axis: Axis, rhythm: ArrangeRhythm) {
-  const candidates: { groups: PhotoItem[][]; fill: number }[] = [];
-  for (let parts = 1; parts <= photos.length; parts += 1) {
-    for (const counts of splitCounts(photos.length, parts)) {
-      const plain = takeCounts(photos, counts);
-      const heroic = copyGroups(plain);
-      if (rhythm === "anchor") seatHero(heroic);
-      const groups = fits(heroic, region, gap, axis) ? heroic : fits(plain, region, gap, axis) ? plain : null;
-      if (!groups) continue;
-      candidates.push({ groups, fill: fillScore(groups, region, axis) });
-    }
-  }
-  return candidates;
-}
-
-function splitCounts(total: number, parts: number) {
-  if (parts < 1 || parts > total) return [];
-  const base = Math.floor(total / parts);
-  const extra = total % parts;
-  const balanced = Array.from({ length: parts }, (_, index) => base + (index < extra ? 1 : 0));
-  const unique = new Map<string, number[]>();
-  const add = (counts: number[]) => {
-    if (counts.some((count) => count < 1)) return;
-    if (Math.max(...counts) - Math.min(...counts) > 2) return;
-    unique.set(counts.join(","), counts);
-  };
-  add(balanced);
-  add([...balanced].reverse());
-  if (parts >= 2 && balanced[0] > 1) {
-    const shifted = [...balanced];
-    shifted[0] -= 1;
-    shifted[parts - 1] += 1;
-    add(shifted);
-    add([...shifted].reverse());
-  }
-  return [...unique.values()];
-}
-
-function takeCounts(photos: PhotoItem[], counts: number[]) {
-  const groups: PhotoItem[][] = [];
-  let cursor = 0;
-  for (const count of counts) {
-    groups.push(photos.slice(cursor, cursor + count));
-    cursor += count;
-  }
-  return groups;
-}
-
-function copyGroups(groups: PhotoItem[][]) {
-  return groups.map((group) => [...group]);
-}
-
-function seatHero(groups: PhotoItem[][]) {
-  let heroRow = 0;
-  let heroIndex = 0;
-  let best = -1;
-  groups.forEach((group, row) => {
-    group.forEach((photo, index) => {
-      const area = photo.width * photo.height;
-      if (area > best) {
-        best = area;
-        heroRow = row;
-        heroIndex = index;
-      }
-    });
-  });
-  const midRow = Math.floor(groups.length / 2);
-  const midIndex = Math.floor((groups[midRow]?.length ?? 1) / 2);
-  const current = groups[midRow]?.[midIndex];
-  const hero = groups[heroRow]?.[heroIndex];
-  if (!current || !hero) return;
-  groups[midRow][midIndex] = hero;
-  groups[heroRow][heroIndex] = current;
-}
-
-function fits(groups: PhotoItem[][], box: Rect, gap: number, axis: Axis) {
-  if (!groups.length || groups.some((group) => !group.length)) return false;
-  if (axis === "rows") {
-    const minHeight = groups.reduce((sum, group) => sum + band(group, "height"), 0) + gap * Math.max(0, groups.length - 1);
-    if (minHeight > box.height + 0.2) return false;
-    return groups.every((group) => span(group, "width") + gap * Math.max(0, group.length - 1) <= box.width + 0.2);
-  }
-  const minWidth = groups.reduce((sum, group) => sum + band(group, "width"), 0) + gap * Math.max(0, groups.length - 1);
-  if (minWidth > box.width + 0.2) return false;
-  return groups.every((group) => span(group, "height") + gap * Math.max(0, group.length - 1) <= box.height + 0.2);
-}
-
-function fillScore(groups: PhotoItem[][], box: Rect, axis: Axis) {
-  const across = axis === "rows" ? groups.some((group) => group.length > 1) : groups.length > 1;
-  const along = axis === "rows" ? groups.length > 1 : groups.some((group) => group.length > 1);
-  const main = axis === "rows" ? box.width : box.height;
-  const cross = axis === "rows" ? box.height : box.width;
-  const mainSize = Math.max(...groups.flat().map((photo) => (axis === "rows" ? photo.width : photo.height)));
-  const crossSize = Math.max(...groups.flat().map((photo) => (axis === "rows" ? photo.height : photo.width)));
-  const mainFill = across ? 1 : Math.min(1, mainSize / Math.max(main, 1));
-  const crossFill = along ? 1 : Math.min(1, crossSize / Math.max(cross, 1));
-  return mainFill * 0.5 + crossFill * 0.5 + (across && along ? 0.25 : 0);
-}
-
-function placeGroups(groups: PhotoItem[][], box: Rect, gap: number, axis: Axis, alignment: ArrangeAlignment, rng: Rng) {
-  if (groups.length === 1 && groups[0].length === 1) return [centerPiece(groups[0][0], box)];
-  const ordered = rng() < 0.5 ? groups : [...groups].reverse();
-  return axis === "columns" ? placeColumns(ordered, box, gap, rng) : placeRows(ordered, box, gap, alignment, rng);
-}
-
-function centerPiece(photo: PhotoItem, box: Rect): PhotoItem {
-  const eye = Math.min(box.y + box.height * 0.62, box.y + 58);
-  return {
-    ...photo,
-    x: box.x + Math.max(0, (box.width - photo.width) / 2),
-    y: clamp(eye - photo.height / 2, box.y, Math.max(box.y, box.y + box.height - photo.height)),
-  };
-}
-
-function placeRows(groups: PhotoItem[][], box: Rect, gap: number, alignment: ArrangeAlignment, rng: Rng) {
-  const bands = groups.map((group) => band(group, "height"));
-  const extra = Math.max(0, box.height - bands.reduce((sum, size) => sum + size, 0));
-  const gaps = groups.length > 1 ? gapsFor(groups.length - 1, extra, gap, rng) : [];
-  const liftWanted = alignment === "offset" ? Math.min(6, Math.max(2.5, extra * 0.18)) * (0.55 + rng() * 0.45) : 0;
-  const liftHigh = rng() < 0.5;
-  let y = groups.length === 1 && alignment !== "offset" ? box.y + extra / 2 : box.y;
+function spiralPlace(photos: PhotoItem[], region: Rect, fixed: WallItem[], gap: number, wall: Wall, options: ArrangeOptions, rng: Rng) {
+  const order = sizeRhythm(photos, options, rng);
+  const cells = spiralCells(region, Math.max(4, order.length), rng);
   const placed: PhotoItem[] = [];
-
-  groups.forEach((group, rowIndex) => {
-    const sequence = alignment === "offset" && rowIndex % 2 === 1 ? [...group].reverse() : group;
-    const gapAfter = gaps[rowIndex] ?? 0;
-    const nextY = y + bands[rowIndex] + gapAfter;
-    const xs = rowXs(sequence, box, gap, rng);
-    sequence.forEach((photo, index) => {
-      let photoY = y;
-      if (groups.length === 1 && alignment === "offset") {
-        const spare = Math.max(0, box.height - photo.height);
-        photoY = (index % 2 === 1) === liftHigh ? box.y + spare : box.y;
-      } else if (alignment === "aligned") {
-        photoY = y + (bands[rowIndex] - photo.height) / 2;
-      } else if (alignment === "offset" && (index % 2 === 1) === liftHigh) {
-        const roomAbove = box.y + box.height - (y + photo.height);
-        const roomToNext = rowIndex < groups.length - 1 ? nextY - gap - (y + photo.height) : roomAbove;
-        photoY = y + Math.max(0, Math.min(liftWanted, roomAbove, roomToNext));
-      }
-      placed.push({ ...photo, x: xs[index], y: photoY });
-    });
-    y = nextY;
-  });
+  for (let index = 0; index < order.length; index += 1) {
+    const photo = order[index];
+    const cell = options.rhythm === "anchor" && index === 0 ? centralCell(cells, region) : cells[index % cells.length];
+    const spot = spotOnSpiral(photo, cell, index, placed, fixed, region, gap, options, rng) ?? sweepRegion(photo, cell, placed, fixed, region, gap, options, rng);
+    const next = spot ?? findClear({ ...photo, x: cell.x, y: cell.y }, [...placed, ...fixed], wall, gap);
+    placed.push({ ...photo, x: next.x, y: next.y });
+  }
   return placed;
 }
 
-function rowXs(group: PhotoItem[], box: Rect, gap: number, rng: Rng) {
-  if (group.length === 1) {
-    const spare = Math.max(0, box.width - group[0].width);
-    const slot = Math.floor(rng() * 3);
-    if (slot === 0) return [box.x];
-    if (slot === 2) return [box.x + spare];
-    return [box.x + spare / 2];
+function sizeRhythm(photos: PhotoItem[], options: ArrangeOptions, rng: Rng) {
+  const coarse = coarseClasses(photos);
+  const buckets = [0, 1, 2].map((cls) => {
+    const group = photos.filter((photo) => (coarse.get(photo.id) ?? 1) === cls);
+    shuffle(group, rng);
+    return group;
+  });
+  if (options.rhythm === "even" || balanceOf(options) === "loose") {
+    return [2, 1, 0].flatMap((cls) => buckets[cls]);
   }
-  const extra = Math.max(0, box.width - span(group, "width"));
-  const gaps = gapsFor(group.length - 1, extra, gap, rng);
-  const xs: number[] = [];
-  let x = box.x;
-  group.forEach((photo, index) => {
-    xs.push(x);
-    x += photo.width + (gaps[index] ?? 0);
-  });
-  return xs;
-}
-
-function placeColumns(groups: PhotoItem[][], box: Rect, gap: number, rng: Rng) {
-  const bands = groups.map((group) => band(group, "width"));
-  const extra = Math.max(0, box.width - bands.reduce((sum, size) => sum + size, 0));
-  const gaps = groups.length > 1 ? gapsFor(groups.length - 1, extra, gap, rng) : [];
-  const shift = Math.min(8, Math.max(2.5, box.height * 0.08) * (0.45 + rng() * 0.55));
-  const shiftOdd = rng() < 0.5;
-  let x = box.x;
-  const placed: PhotoItem[] = [];
-  groups.forEach((group, colIndex) => {
-    const raised = groups.length > 1 && (colIndex % 2 === 1) === shiftOdd;
-    const ys = group.length === 1 && groups.length > 1 ? [box.y + (raised ? Math.max(0, box.height - group[0].height) : 0)] : columnYs(group, box, gap, raised ? shift : 0, rng);
-    group.forEach((photo, index) => {
-      placed.push({ ...photo, x: x + (bands[colIndex] - photo.width) / 2, y: ys[index] });
-    });
-    x += bands[colIndex] + (gaps[colIndex] ?? 0);
-  });
-  return placed;
-}
-
-function columnYs(group: PhotoItem[], box: Rect, gap: number, shift: number, rng: Rng) {
-  if (group.length === 1) {
-    const spare = Math.max(0, box.height - group[0].height);
-    const slot = Math.floor(rng() * 3);
-    if (slot === 0) return [box.y];
-    if (slot === 2) return [box.y + spare];
-    return [box.y + spare / 2];
+  const marks = new Set([1, 2, 3, 5, 8, 13, 21, 34, 55, 89]);
+  const out: PhotoItem[] = [];
+  if (options.rhythm === "anchor") {
+    const hero = [...photos].sort((a, b) => b.width * b.height - a.width * a.height || a.name.localeCompare(b.name))[0];
+    out.push(hero);
+    for (const bucket of buckets) {
+      const at = bucket.findIndex((photo) => photo.id === hero.id);
+      if (at >= 0) bucket.splice(at, 1);
+    }
   }
-  const content = span(group, "height");
-  const usableShift = Math.max(0, Math.min(shift, box.height - content - gap * (group.length - 1)));
-  const extra = Math.max(0, box.height - content - usableShift);
-  const gaps = gapsFor(group.length - 1, extra, gap, rng);
-  let y = box.y + usableShift;
-  return group.map((photo, index) => {
-    const at = y;
-    y += photo.height + (gaps[index] ?? 0);
-    return at;
+  let step = 1;
+  while (out.length < photos.length) {
+    const prefer = marks.has(step) ? 2 : step % 2 === 0 ? 0 : 1;
+    const queue = [prefer, 0, 1, 2].map((cls) => buckets[cls]).find((bucket) => bucket.length);
+    const next = queue?.pop();
+    if (!next) break;
+    out.push(next);
+    step += 1;
+  }
+  return out;
+}
+
+function spiralCells(region: Rect, count: number, rng: Rng) {
+  const open: Rect[] = [{ ...region }];
+  const cells: Rect[] = [];
+  let dir = Math.floor(rng() * 4);
+  let guard = 0;
+  while (cells.length < count && open.length && guard < count * 4) {
+    guard += 1;
+    let pick = 0;
+    for (let index = 1; index < open.length; index += 1) if (open[index].width * open[index].height > open[pick].width * open[pick].height) pick = index;
+    const rect = open.splice(pick, 1)[0];
+    if (rect.width < 12 || rect.height < 12) {
+      cells.push(rect);
+      continue;
+    }
+    const cut = goldenSlice(rect, dir, rng);
+    cells.push(cut.piece);
+    if (cut.rest.width >= 10 && cut.rest.height >= 10) open.push(cut.rest);
+    dir = (dir + 1) % 4;
+  }
+  guard = 0;
+  while (cells.length < count && guard < count) {
+    guard += 1;
+    let pick = 0;
+    for (let index = 1; index < cells.length; index += 1) {
+      if (cells[index].width * cells[index].height > cells[pick].width * cells[pick].height) pick = index;
+    }
+    const rect = cells[pick];
+    if (rect.width < 18 || rect.height < 18) break;
+    const cut = goldenSlice(rect, (dir + pick) % 4, rng);
+    if (cut.rest.width < 8 || cut.rest.height < 8) break;
+    cells.splice(pick, 1, cut.piece, cut.rest);
+  }
+  for (const rect of open) if (rect.width >= 8 && rect.height >= 8) cells.push(rect);
+  return cells.length ? cells : [{ ...region }];
+}
+
+function goldenSlice(rect: Rect, dir: number, rng: Rng) {
+  const portion = clamp(1 / PHI + (rng() - 0.5) * 0.1, 0.46, 0.7);
+  const side = ((dir % 4) + 4) % 4;
+  const alongX = side === 0 || side === 2;
+  const splitX = alongX ? rect.width >= 20 || rect.height < 20 : rect.width >= 20 && rect.height < 20;
+  if (splitX) {
+    const width = Math.min(rect.width - 8, Math.max(8, rect.width * portion));
+    const fromLeft = side !== 2;
+    const piece = { x: fromLeft ? rect.x : rect.x + rect.width - width, y: rect.y, width, height: rect.height };
+    const rest = {
+      x: fromLeft ? rect.x + width : rect.x,
+      y: rect.y,
+      width: Math.max(1, rect.width - width),
+      height: rect.height,
+    };
+    return { piece, rest };
+  }
+  const height = Math.min(rect.height - 8, Math.max(8, rect.height * portion));
+  const fromBottom = side !== 3;
+  const piece = { x: rect.x, y: fromBottom ? rect.y : rect.y + rect.height - height, width: rect.width, height };
+  const rest = {
+    x: rect.x,
+    y: fromBottom ? rect.y + height : rect.y,
+    width: rect.width,
+    height: Math.max(1, rect.height - height),
+  };
+  return { piece, rest };
+}
+
+function centralCell(cells: Rect[], region: Rect) {
+  const cx = region.x + region.width / 2;
+  const cy = region.y + region.height / 2;
+  return cells.reduce((best, cell) => {
+    const distance = Math.hypot(cell.x + cell.width / 2 - cx, cell.y + cell.height / 2 - cy);
+    const bestDistance = Math.hypot(best.x + best.width / 2 - cx, best.y + best.height / 2 - cy);
+    return distance < bestDistance ? cell : best;
   });
 }
 
-function gapsFor(count: number, total: number, minGap: number, rng: Rng) {
-  if (count <= 0) return [];
-  const floor = Math.min(minGap, Math.max(0, total / count));
-  const spare = Math.max(0, total - floor * count);
-  const style = Math.floor(rng() * 4);
-  const weights = Array.from({ length: count }, (_, index) => {
-    if (style === 1) return index % 2 === 0 ? 0.72 : 1.35;
-    if (style === 2) return index === Math.floor((count - 1) / 2) ? 1.8 : 0.75;
-    if (style === 3) return 0.7 + Math.abs(index - (count - 1) / 2) * 0.5;
-    return 1;
-  });
-  const sum = weights.reduce((acc, weight) => acc + weight, 0);
-  const gaps = weights.map((weight) => floor + (spare * weight) / sum);
-  gaps[gaps.length - 1] += total - gaps.reduce((acc, gap) => acc + gap, 0);
-  return gaps;
+function spotOnSpiral(
+  photo: PhotoItem,
+  cell: Rect,
+  index: number,
+  placed: PhotoItem[],
+  fixed: WallItem[],
+  region: Rect,
+  gap: number,
+  options: ArrangeOptions,
+  rng: Rng,
+) {
+  const fib = FIBONACCI[index % FIBONACCI.length];
+  const scale = staggerOf(options) === "soft" ? 0.45 : staggerOf(options) === "wild" ? 1.15 : 0.8;
+  const shift = Math.min(18, fib * scale);
+  const turn = Math.floor(index / 4) % 4;
+  const anchors = [
+    [0.62, 0.38],
+    [0.38, 0.66],
+    [0.72, 0.72],
+    [0.28, 0.3],
+    [0.5, 0.5],
+  ];
+  const spots: Array<{ x: number; y: number }> = [];
+  for (let anchor = 0; anchor < anchors.length; anchor += 1) {
+    const [fx, fy] = anchors[(anchor + turn) % anchors.length];
+    const x = cell.x + (cell.width - photo.width) * fx;
+    const y = cell.y + (cell.height - photo.height) * fy;
+    spots.push({ x, y }, { x, y: y + shift }, { x, y: y - shift }, { x: x + shift * 0.6, y: y - shift * 0.45 });
+  }
+  return bestClear(photo, spots, placed, fixed, region, gap, options, rng);
 }
 
-function band(group: PhotoItem[], side: "width" | "height") {
-  return Math.max(...group.map((photo) => photo[side]));
+function sweepRegion(
+  photo: PhotoItem,
+  home: Rect,
+  placed: PhotoItem[],
+  fixed: WallItem[],
+  region: Rect,
+  gap: number,
+  options: ArrangeOptions,
+  rng: Rng,
+) {
+  const step = Math.max(4, Math.min(10, Math.min(photo.width, photo.height) * 0.5));
+  const spots: Array<{ x: number; y: number }> = [];
+  for (let y = region.y; y <= region.y + region.height - photo.height; y += step) {
+    for (let x = region.x; x <= region.x + region.width - photo.width; x += step) spots.push({ x, y });
+  }
+  spots.sort((a, b) => Math.hypot(a.x - home.x, a.y - home.y) - Math.hypot(b.x - home.x, b.y - home.y));
+  return bestClear(photo, spots.slice(0, 80), placed, fixed, region, gap, options, rng);
 }
 
-function span(group: PhotoItem[], side: "width" | "height") {
-  return group.reduce((sum, photo) => sum + photo[side], 0);
+function bestClear(
+  photo: PhotoItem,
+  spots: Array<{ x: number; y: number }>,
+  placed: PhotoItem[],
+  fixed: WallItem[],
+  region: Rect,
+  gap: number,
+  options: ArrangeOptions,
+  rng: Rng,
+) {
+  const obstacles = [...placed, ...fixed];
+  let best: { x: number; y: number; score: number } | null = null;
+  for (const spot of spots) {
+    const x = clamp(spot.x, region.x, region.x + region.width - photo.width);
+    const y = clamp(spot.y, region.y, region.y + region.height - photo.height);
+    const box = { x, y, width: photo.width, height: photo.height };
+    if (!clearOf(box, obstacles, gap)) continue;
+    const score = spiralScore(photo, box, placed, gap, options, rng);
+    if (!best || score > best.score) best = { x, y, score };
+  }
+  return best;
+}
+
+function spiralScore(photo: PhotoItem, box: Rect, placed: PhotoItem[], gap: number, options: ArrangeOptions, rng: Rng) {
+  const minOff = Math.max(1.5, minStagger(options));
+  let score = rng() * 0.4;
+  score += Math.min(24, Math.hypot(box.x - photo.x, box.y - photo.y)) * 0.22;
+  if (options.alignment !== "aligned") {
+    for (const other of placed) {
+      if (!framesBeside(box, other, gap)) continue;
+      score -= edgeClash(box, other, minOff);
+      if (options.rhythm !== "even" && balanceOf(options) !== "loose" && Math.abs(other.width * other.height - photo.width * photo.height) / Math.max(other.width * other.height, photo.width * photo.height) < 0.28) {
+        score -= balanceOf(options) === "strict" ? 5 : 2.5;
+      }
+      const look = colorGap(photo, other, options.colors);
+      if (look != null) score += (look - 0.36) * 2.4;
+    }
+  }
+  return score;
+}
+
+function framesBeside(a: Rect, b: Rect, gap: number) {
+  const yOverlap = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  const xOverlap = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const xGap = xOverlap > 0 ? 0 : Math.max(a.x - (b.x + b.width), b.x - (a.x + a.width));
+  return yOverlap > 1.5 && xGap <= gap + 8;
+}
+
+function edgeClash(box: Rect, other: Rect, minOff: number) {
+  const top = Math.abs(box.y - other.y);
+  const bottom = Math.abs(box.y + box.height - (other.y + other.height));
+  const middle = Math.abs(box.y + box.height / 2 - (other.y + other.height / 2));
+  let penalty = 0;
+  if (top < minOff) penalty += ((minOff - top) / minOff) * 9;
+  if (bottom < minOff) penalty += ((minOff - bottom) / minOff) * 9;
+  if (middle < minOff * 0.7) penalty += 5;
+  return penalty;
+}
+
+type Look = { frame: Rgb; frameWeight: number; palette: Rgb[] };
+
+function lookOf(photo: PhotoItem, colors: ArrangeOptions["colors"]): Look | null {
+  const sampled = colors?.[photo.assetId];
+  const palette = sampled?.palette?.length ? sampled.palette : sampled ? [sampled.inner] : [];
+  if (photoIsFramed(photo)) {
+    return { frame: WALL_FRAME[photo.frame] ?? WALL_FRAME.black, frameWeight: 1, palette: palette.length ? palette : [WALL_FRAME[photo.frame] ?? WALL_FRAME.black] };
+  }
+  if (!sampled) return null;
+  return { frame: sampled.frame, frameWeight: sampled.frameSolid >= 0.45 ? 1 : 0.35, palette: palette.length ? palette : [sampled.inner] };
+}
+
+function colorGap(a: PhotoItem, b: PhotoItem, colors: ArrangeOptions["colors"]) {
+  const left = lookOf(a, colors);
+  const right = lookOf(b, colors);
+  if (!left || !right) return null;
+  const frameDist = toneDistance(left.frame, right.frame);
+  const palDist = paletteDistance(left.palette, right.palette);
+  const weight = (left.frameWeight + right.frameWeight) / 2;
+  const framePart = 0.3 + 0.3 * weight;
+  return frameDist * framePart + palDist * (1 - framePart);
 }
 
 function enforce(photos: PhotoItem[], fixed: WallItem[], wall: Wall, minGap: number) {
   const settled: PhotoItem[] = [];
   const ordered = [...photos].sort((a, b) => b.width * b.height - a.width * a.height);
   for (const photo of ordered) {
-    const inside = photo.x >= -0.05 && photo.y >= -0.05 && photo.x + photo.width <= wall.width + 0.05 && photo.y + photo.height <= wall.height + 0.05;
+    const foot = occupiedBox(photo);
+    const inside = foot.x >= -0.05 && foot.y >= -0.05 && foot.x + foot.width <= wall.width + 0.05 && foot.y + foot.height <= wall.height + 0.05;
     if (inside && clearOf(photo, [...settled, ...fixed], minGap)) settled.push(photo);
     else settled.push(findClear(photo, [...settled, ...fixed], wall, minGap));
   }
@@ -541,8 +579,13 @@ function findClear(photo: PhotoItem, obstacles: WallItem[], wall: Wall, minGap: 
     }
   }
   if (!found) {
-    for (let y = 0; y <= wall.height - photo.height; y += 2) {
-      for (let x = 0; x <= wall.width - photo.width; x += 2) consider(x, y);
+    const foot = occupiedBox(photo);
+    const shiftX = photo.x - foot.x;
+    const shiftY = photo.y - foot.y;
+    const limitY = Math.max(0, wall.height - foot.height);
+    const limitX = Math.max(0, wall.width - foot.width);
+    for (let y = 0; y <= limitY; y += 2) {
+      for (let x = 0; x <= limitX; x += 2) consider(x + shiftX, y + shiftY);
     }
   }
   return best;
@@ -552,9 +595,10 @@ function clearOf(box: Rect, obstacles: WallItem[], minGap: number) {
   return minClearance(box, obstacles) >= minGap - 0.05;
 }
 
-function minClearance(box: Rect, obstacles: WallItem[]) {
+function minClearance(box: Rect & { rotation?: number | null }, obstacles: WallItem[]) {
   if (!obstacles.length) return Infinity;
-  return obstacles.reduce((gap, other) => Math.min(gap, clearance(box, other)), Infinity);
+  const footprint = occupiedBox(box);
+  return obstacles.reduce((gap, other) => Math.min(gap, clearance(footprint, occupiedBox(other))), Infinity);
 }
 
 function clearance(a: Rect, b: Rect) {
@@ -566,50 +610,6 @@ function clearance(a: Rect, b: Rect) {
   if (dx === 0) return dy;
   if (dy === 0) return dx;
   return Math.hypot(dx, dy);
-}
-
-function freeRects(wall: Wall, blockers: Rect[], margin: number) {
-  let rects: Rect[] = [{ x: margin, y: margin, width: Math.max(1, wall.width - margin * 2), height: Math.max(1, wall.height - margin * 2) }];
-  for (const block of blockers) {
-    const next: Rect[] = [];
-    for (const rect of rects) next.push(...subtract(rect, block));
-    rects = pruneRects(next);
-  }
-  return rects;
-}
-
-function subtract(rect: Rect, block: Rect) {
-  if (overlapArea(rect, block) <= 0) return [rect];
-  const y0 = Math.max(rect.y, block.y);
-  const y1 = Math.min(rect.y + rect.height, block.y + block.height);
-  const x0 = Math.max(rect.x, block.x);
-  const x1 = Math.min(rect.x + rect.width, block.x + block.width);
-  const pieces: Rect[] = [];
-  if (y0 - rect.y > 0.5) pieces.push({ x: rect.x, y: rect.y, width: rect.width, height: y0 - rect.y });
-  if (rect.y + rect.height - y1 > 0.5) pieces.push({ x: rect.x, y: y1, width: rect.width, height: rect.y + rect.height - y1 });
-  if (x0 - rect.x > 0.5 && y1 - y0 > 0.5) pieces.push({ x: rect.x, y: y0, width: x0 - rect.x, height: y1 - y0 });
-  if (rect.x + rect.width - x1 > 0.5 && y1 - y0 > 0.5) pieces.push({ x: x1, y: y0, width: rect.x + rect.width - x1, height: y1 - y0 });
-  return pieces;
-}
-
-function pruneRects(rects: Rect[]) {
-  const usable = rects.filter((rect) => rect.width >= 6 && rect.height >= 6);
-  usable.sort((a, b) => b.width * b.height - a.width * a.height);
-  const kept: Rect[] = [];
-  for (const rect of usable) {
-    if (kept.some((other) => contains(other, rect))) continue;
-    kept.push(rect);
-    if (kept.length >= 8) break;
-  }
-  return kept;
-}
-
-function contains(outer: Rect, inner: Rect) {
-  return inner.x >= outer.x - 0.2 && inner.y >= outer.y - 0.2 && inner.x + inner.width <= outer.x + outer.width + 0.2 && inner.y + inner.height <= outer.y + outer.height + 0.2;
-}
-
-function inflate(box: Rect, pad: number) {
-  return { x: box.x - pad, y: box.y - pad, width: box.width + pad * 2, height: box.height + pad * 2 };
 }
 
 function overlapArea(a: Rect, b: Rect) {

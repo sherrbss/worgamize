@@ -21,6 +21,7 @@ import {
   findSpot,
   fitPrint,
   newId,
+  normalizeRotation,
   resizeAroundCenter,
   tvBox,
   yForCenter,
@@ -335,7 +336,8 @@ function itemFieldsEqual(a: WallItem, b: WallItem) {
       a.mat === b.mat &&
       a.locked === b.locked &&
       a.lockAspect === b.lockAspect &&
-      a.aspect === b.aspect
+      a.aspect === b.aspect &&
+      a.rotation === b.rotation
     );
   }
   if (a.type === "tv" && b.type === "tv") return a.diagonal === b.diagonal;
@@ -398,6 +400,7 @@ function applyPatch(item: WallItem, patch: ItemPatch): WallItem {
       frame: patch.frame ?? item.frame,
       mat: patch.mat ?? item.mat,
       locked: patch.locked ?? item.locked,
+      rotation: normalizeRotation(patch.rotation ?? item.rotation),
       x: patch.x ?? item.x,
       y: patch.y ?? item.y,
       width: patch.width ?? item.width,
@@ -571,6 +574,7 @@ function reducer(state: State, action: Action): State {
           frame: "black" as const,
           mat: action.print.framed === false,
           locked: false,
+          rotation: 0,
           width: fitted.width,
           height: fitted.height,
           x: action.x - fitted.width / 2,
@@ -713,6 +717,7 @@ function reducer(state: State, action: Action): State {
             frame: "black" as const,
             mat: print.framed === false,
             locked: false,
+            rotation: 0,
             width: fitted.width,
             height: fitted.height,
             x: base.wall.width / 2 - fitted.width / 2,
@@ -785,6 +790,7 @@ function normalizeItem(item: WallItem): WallItem {
       lockAspect: item.lockAspect !== false,
       framed: typeof item.framed === "boolean" ? item.framed : (item.frame ?? "black") !== "none",
       locked: item.locked === true,
+      rotation: normalizeRotation(item.rotation),
       frame: item.frame ?? "black",
       mat: (typeof item.framed === "boolean" ? item.framed : (item.frame ?? "black") !== "none") && item.mat !== false,
     };

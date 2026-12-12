@@ -1,6 +1,6 @@
 "use client";
 
-import { formatLength, formatPair, itemLabel, resizeAroundCenter, tvBox } from "@/lib/geometry";
+import { formatLength, formatPair, itemLabel, photoRotation, resizeAroundCenter, tvBox } from "@/lib/geometry";
 import { useCatalog } from "@/lib/catalog";
 import { useProject } from "@/lib/project";
 import {
@@ -290,6 +290,59 @@ function LibraryPrintPanel({
   );
 }
 
+function RotationField({
+  degrees,
+  mixed = false,
+  onChange,
+}: {
+  degrees: number;
+  mixed?: boolean;
+  onChange: (degrees: number) => void;
+}) {
+  const project = useProject();
+  return (
+    <div>
+      <FieldLabel>Rotation</FieldLabel>
+      <div className="flex items-center gap-3">
+        <input
+          type="range"
+          aria-label="Rotation"
+          min={0}
+          max={360}
+          step={1}
+          value={mixed ? 0 : degrees}
+          className="h-1 min-w-0 flex-1 accent-[#221f1b]"
+          onFocus={() => project.commit()}
+          onChange={(event) => onChange(Number(event.target.value))}
+          onBlur={() => project.discardIfNoChange()}
+        />
+        <label className="flex items-center gap-1">
+          <input
+            aria-label="Degrees"
+            inputMode="numeric"
+            value={mixed ? "" : String(degrees)}
+            placeholder={mixed ? "—" : undefined}
+            className="w-14 rounded-lg border border-[#e3ddd3] bg-white px-2 py-1.5 text-right text-sm outline-none placeholder:text-[#b3ab9f] focus:border-[#a24b2c]"
+            onFocus={(event) => {
+              project.commit();
+              event.currentTarget.select();
+            }}
+            onChange={(event) => {
+              if (event.target.value.trim() === "") return;
+              const next = Number(event.target.value);
+              if (!Number.isFinite(next)) return;
+              onChange(next);
+            }}
+            onBlur={() => project.discardIfNoChange()}
+          />
+          <span className="text-xs text-[#746d64]">°</span>
+        </label>
+      </div>
+      <p className="mt-1.5 text-xs leading-5 text-[#746d64]">Clockwise, up to a full turn. Upright is 0°.</p>
+    </div>
+  );
+}
+
 function PhotoFields({ item }: { item: PhotoItem }) {
   const project = useProject();
   return (
@@ -338,6 +391,7 @@ function PhotoFields({ item }: { item: PhotoItem }) {
           />
         </div>
       </div>
+      <RotationField degrees={photoRotation(item)} onChange={(rotation) => project.updateItem(item.id, { rotation })} />
       <div>
         <label className="flex items-start gap-2 text-sm text-[#221f1b]">
           <input
@@ -661,7 +715,14 @@ function PhotoSelection({ photos }: { photos: PhotoItem[] }) {
           {allLocked ? "Locked" : someLocked ? "Mixed" : "Lock"}
         </button>
       </div>
-      <p className="mt-3 text-sm leading-6 text-[#746d64]">Framed and lock apply to every print in this selection. Escape clears it.</p>
+      <p className="mt-3 text-sm leading-6 text-[#746d64]">Framed, lock, and rotation apply to every print in this selection. Escape clears it.</p>
+      <div className="mt-5">
+        <RotationField
+          degrees={photos.every((photo) => photoRotation(photo) === photoRotation(photos[0])) ? photoRotation(photos[0]) : 0}
+          mixed={!photos.every((photo) => photoRotation(photo) === photoRotation(photos[0]))}
+          onChange={(rotation) => project.updatePhotos(ids, { rotation })}
+        />
+      </div>
       <label className="mt-5 flex items-start gap-2 text-sm text-[#221f1b]">
         <input
           type="checkbox"

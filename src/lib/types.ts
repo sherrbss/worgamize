@@ -33,6 +33,7 @@ export type PhotoItem = ItemBase & {
   framed: boolean;
   mat: boolean;
   locked: boolean;
+  rotation: number;
 };
 
 export type LibraryPhoto = {

@@ -99,19 +99,33 @@ export function LengthField({
   );
 }
 
-export function CanvasViewToggle() {
+export function CanvasViewToggle({ dimUnlocked, onDimUnlocked }: { dimUnlocked: boolean; onDimUnlocked: (value: boolean) => void }) {
   const { view, setView } = useProject();
   return (
-    <div className="absolute top-3 right-3 z-20 rounded-full shadow-[0_8px_24px_rgba(40,30,20,0.12)]">
-      <Segmented
-        label="Plan or room"
-        value={view}
-        onChange={setView}
-        options={[
-          { value: "2d", label: "2D" },
-          { value: "3d", label: "3D" },
-        ]}
-      />
+    <div className="absolute top-3 right-3 z-20 flex items-center gap-2">
+      <button
+        type="button"
+        aria-pressed={dimUnlocked}
+        title="Show locked pieces and fade the rest"
+        onClick={() => onDimUnlocked(!dimUnlocked)}
+        className={cn(
+          "rounded-full px-3 py-1 text-sm shadow-[0_8px_24px_rgba(40,30,20,0.12)] ring-1 ring-black/5",
+          dimUnlocked ? "bg-[#221f1b] text-[#f6f3ed]" : "bg-[#f6f3ed] text-[#221f1b] hover:bg-white",
+        )}
+      >
+        Locked
+      </button>
+      <div className="rounded-full shadow-[0_8px_24px_rgba(40,30,20,0.12)]">
+        <Segmented
+          label="Plan or room"
+          value={view}
+          onChange={setView}
+          options={[
+            { value: "2d", label: "2D" },
+            { value: "3d", label: "3D" },
+          ]}
+        />
+      </div>
     </div>
   );
 }

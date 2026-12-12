@@ -1,5 +1,5 @@
 import { cacheAsset } from "./assets";
-import { newId } from "./geometry";
+import { newId, normalizeRotation } from "./geometry";
 import { blobsFromDataUrl, yieldToMain } from "./images";
 import {
   getAsset,
@@ -170,6 +170,7 @@ async function hangablePhoto(item: LegacyPhoto, srcToId: Map<string, string>): P
       frame: frameOrDefault(item.frame),
       mat: (typeof item.framed === "boolean" ? item.framed : frameOrDefault(item.frame) !== "none") && item.mat !== false,
       locked: item.locked === true,
+      rotation: normalizeRotation(item.rotation),
       x: item.x,
       y: item.y,
       width: item.width,

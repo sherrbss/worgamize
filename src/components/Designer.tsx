@@ -36,6 +36,7 @@ function Shell() {
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const [dropping, setDropping] = useState(false);
+  const [dimUnlocked, setDimUnlocked] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const projectRef = useRef(project);
   const openIdRef = useRef<string | null>(null);
@@ -207,11 +208,11 @@ function Shell() {
                 onTogglePrint={(id) => setPicked((current) => (current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id]))}
               />
             ) : project.view === "2d" ? (
-              <Canvas2D />
+              <Canvas2D dimUnlocked={dimUnlocked} />
             ) : (
-              <Canvas3D />
+              <Canvas3D dimUnlocked={dimUnlocked} />
             )}
-            {surface === "design" ? <CanvasViewToggle /> : null}
+            {surface === "design" ? <CanvasViewToggle dimUnlocked={dimUnlocked} onDimUnlocked={setDimUnlocked} /> : null}
             {dropping ? (
               <div className="pointer-events-none absolute inset-3 grid place-items-center rounded-2xl border-2 border-dashed border-[#a24b2c] bg-[#f6f3ed]/80 text-sm text-[#a24b2c]">
                 Add to library

@@ -9,8 +9,10 @@ import {
   Box3,
   CanvasTexture,
   Group,
+  Material,
   Mesh,
   MeshBasicMaterial,
+  Object3D,
   PerspectiveCamera,
   PlaneGeometry,
   Quaternion,
@@ -24,7 +26,7 @@ import {
   type Intersection,
 } from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
-import { computeGaps, formatLength, frameInsets, measureColor, photoIsFramed, seamTone, settlePosition, tvBox } from "@/lib/geometry";
+import { computeGaps, formatLength, frameInsets, measureColor, occupiedBox, photoIsFramed, photoRotation, seamTone, settlePosition, tvBox } from "@/lib/geometry";
 import { roomFrame, wallPose } from "@/lib/room";
 import { currentPrintDrag, endPrintDrag, printIdFromDrop, subscribePrintDrag } from "@/lib/print-drag";
 import { useProject } from "@/lib/project";
@@ -34,14 +36,14 @@ let hangPrintAt: (clientX: number, clientY: number, id: string) => void = () => 
 
 const initialCamera = { fov: 32, near: 2, far: 4000, position: [80, 40, 240] as [number, number, number] };
 
-export default function Canvas3D() {
+export default function Canvas3D({ dimUnlocked = false }: { dimUnlocked?: boolean }) {
   const draggingPrint = useSyncExternalStore(subscribePrintDrag, currentPrintDrag, () => null);
   return (
     <div className="relative h-full min-h-0 bg-[#e6e1d6]">
       <Canvas shadows frameloop="demand" dpr={[1, 1.5]} camera={initialCamera} gl={{ antialias: true }}>
         <color attach="background" args={["#e4dfd6"]} />
         <Suspense fallback={null}>
-          <Room />
+          <Room dimUnlocked={dimUnlocked} />
         </Suspense>
       </Canvas>
       {draggingPrint ? (
@@ -67,7 +69,7 @@ export default function Canvas3D() {
   );
 }
 
-function Room() {
+function Room({ dimUnlocked }: { dimUnlocked: boolean }) {
   const project = useProject();
   const catalog = useCatalog();
   const controls = useRef<OrbitControlsImpl>(null);
@@ -292,7 +294,9 @@ function Room() {
                   if (!drag.current && domRef.current) domRef.current.style.cursor = "auto";
                 }}
               >
-                <PieceMesh item={item} selected={project.selectedIds.includes(item.id)} />
+                <Dimmed active={dimUnlocked && !staysBright(item)}>
+                  <PieceMesh item={item} selected={project.selectedIds.includes(item.id)} />
+                </Dimmed>
               </group>
             ))}
             {active
@@ -350,7 +354,7 @@ function PhotoMesh({ item, url, selected }: { item: PhotoItem; url: string; sele
   const z = 0.9 + depth / 2;
 
   return (
-    <group position={[item.x + item.width / 2, item.y + item.height / 2, z]}>
+    <group position={[item.x + item.width / 2, item.y + item.height / 2, z]} rotation={[0, 0, (-photoRotation(item) * Math.PI) / 180]}>
       <mesh receiveShadow>
         <boxGeometry args={[item.width, item.height, depth]} />
         <meshStandardMaterial color={color} roughness={framed && item.frame === "oak" ? 0.5 : 0.8} metalness={framed && item.frame === "black" ? 0.14 : 0} />
@@ -368,6 +372,47 @@ function PhotoMesh({ item, url, selected }: { item: PhotoItem; url: string; sele
       {selected ? <SelectionFrame width={item.width} height={item.height} depth={depth} /> : null}
     </group>
   );
+}
+
+function staysBright(item: WallItem) {
+  return item.type !== "photo" || item.locked;
+}
+
+function Dimmed({ active, children }: { active: boolean; children: ReactNode }) {
+  const ref = useRef<Group>(null);
+  const { invalidate } = useThree();
+  useLayoutEffect(() => {
+    if (fadeGroup(ref.current, active)) invalidate();
+  });
+  return <group ref={ref}>{children}</group>;
+}
+
+function fadeGroup(root: Object3D | null, active: boolean) {
+  if (!root) return false;
+  let changed = false;
+  root.traverse((obj) => {
+    const mesh = obj as Object3D & { material?: Material | Material[] };
+    if (!mesh.material) return;
+    const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const material of list) {
+      const data = material.userData as { baseOpacity?: number; baseTransparent?: boolean; baseDepthWrite?: boolean };
+      if (data.baseOpacity == null) {
+        data.baseOpacity = material.opacity;
+        data.baseTransparent = material.transparent;
+        data.baseDepthWrite = material.depthWrite;
+      }
+      const opacity = active && data.baseOpacity > 0 ? data.baseOpacity * 0.2 : data.baseOpacity;
+      const transparent = active && data.baseOpacity > 0 ? true : (data.baseTransparent ?? false);
+      const depthWrite = active && data.baseOpacity > 0 ? false : (data.baseDepthWrite ?? true);
+      if (material.opacity === opacity && material.transparent === transparent && material.depthWrite === depthWrite) continue;
+      material.opacity = opacity;
+      material.transparent = transparent;
+      material.depthWrite = depthWrite;
+      material.needsUpdate = true;
+      changed = true;
+    }
+  });
+  return changed;
 }
 
 function PieceMesh({ item, selected }: { item: WallItem; selected: boolean }) {
@@ -544,13 +589,13 @@ function Block({
   color,
   selected,
 }: {
-  item: { x: number; y: number; width: number; height: number };
+  item: { x: number; y: number; width: number; height: number; rotation?: number | null };
   depth: number;
   color: string;
   selected: boolean;
 }) {
   return (
-    <mesh position={[item.x + item.width / 2, item.y + item.height / 2, 0.9 + depth / 2]}>
+    <mesh position={[item.x + item.width / 2, item.y + item.height / 2, 0.9 + depth / 2]} rotation={[0, 0, (-photoRotation(item) * Math.PI) / 180]}>
       <boxGeometry args={[item.width, item.height, depth]} />
       <meshStandardMaterial color={color} />
       {selected ? <SelectionFrame width={item.width} height={item.height} depth={depth} /> : null}
@@ -670,8 +715,9 @@ function pointerHitsPiece(
   for (const item of items) {
     const depth = pieceDepth(item);
     const padY = item.type === "shelf" ? Math.max(0.15, (2.4 - item.height) / 2) : 0.15;
-    box.min.set(item.x - 0.15, item.y - padY, 0.75);
-    box.max.set(item.x + item.width + 0.15, item.y + item.height + padY, 0.75 + depth);
+    const footprint = occupiedBox(item);
+    box.min.set(footprint.x - 0.15, footprint.y - padY, 0.75);
+    box.max.set(footprint.x + footprint.width + 0.15, footprint.y + footprint.height + padY, 0.75 + depth);
     if (raycaster.ray.intersectsBox(box)) return true;
   }
   return false;

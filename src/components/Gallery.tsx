@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { displayUrl } from "@/lib/assets";
 import { useCatalog } from "@/lib/catalog";
 import { formatPair } from "@/lib/geometry";
@@ -8,6 +8,43 @@ import { useProject } from "@/lib/project";
 import type { LibraryPhoto } from "@/lib/types";
 
 const GAP = 14;
+const SCALE_KEY = "worgamize.gallery.scale";
+const SCALE_EVENT = "worgamize-gallery-scale";
+
+function clampScale(value: number) {
+  if (!Number.isFinite(value)) return 100;
+  const stepped = Math.round(value / 5) * 5;
+  return Math.min(100, Math.max(30, stepped));
+}
+
+function readScale() {
+  try {
+    const raw = localStorage.getItem(SCALE_KEY);
+    if (raw == null || raw.trim() === "") return 100;
+    return clampScale(Number(raw));
+  } catch {
+    return 100;
+  }
+}
+
+function writeScale(value: number) {
+  const next = clampScale(value);
+  try {
+    localStorage.setItem(SCALE_KEY, String(next));
+  } catch {
+    // The slider still works for this visit when storage is blocked.
+  }
+  window.dispatchEvent(new Event(SCALE_EVENT));
+}
+
+function subscribeScale(onChange: () => void) {
+  window.addEventListener(SCALE_EVENT, onChange);
+  window.addEventListener("storage", onChange);
+  return () => {
+    window.removeEventListener(SCALE_EVENT, onChange);
+    window.removeEventListener("storage", onChange);
+  };
+}
 
 type GallerySort = "added" | "name" | "width" | "height" | "size";
 
@@ -31,7 +68,7 @@ export function Gallery({
   const [width, setWidth] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [sort, setSort] = useState<GallerySort>("added");
-  const [zoom, setZoom] = useState(100);
+  const zoom = useSyncExternalStore(subscribeScale, readScale, () => 100);
 
   useEffect(() => {
     const node = frameRef.current;
@@ -46,6 +83,14 @@ export function Gallery({
     () => packRows(sortedPrints(catalog.prints, sort), Math.max(0, width - 40), zoom / 100),
     [catalog.prints, sort, width, zoom],
   );
+  const onWall = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of project.allItems) {
+      if (item.type !== "photo") continue;
+      counts.set(item.assetId, (counts.get(item.assetId) ?? 0) + 1);
+    }
+    return counts;
+  }, [project.allItems]);
 
   async function onFiles(files: File[]) {
     const result = await catalog.addFiles(files);
@@ -68,8 +113,15 @@ export function Gallery({
         <div>
           <p className="font-display text-[1.7rem] leading-none text-[#221f1b]">Gallery</p>
           <p className="mt-2 text-sm text-[#746d64]">
-            {catalog.ready ? `${catalog.prints.length} ${catalog.prints.length === 1 ? "print" : "prints"}, drawn at their sizes.` : "Opening the library…"}
+            {catalog.ready
+              ? `${catalog.prints.length} ${catalog.prints.length === 1 ? "print" : "prints"}, drawn at their sizes.`
+              : "Opening the library…"}
           </p>
+          {catalog.ready && onWall.size ? (
+            <p className="mt-1 text-sm text-[#221f1b]">
+              {onWall.size === 1 ? "1 is on the wall." : `${onWall.size} are on the wall.`}
+            </p>
+          ) : null}
           <button
             type="button"
             aria-pressed={picking}
@@ -95,7 +147,7 @@ export function Gallery({
               value={zoom}
               disabled={!catalog.ready}
               aria-valuetext={`${zoom}%`}
-              onChange={(event) => setZoom(Number(event.target.value))}
+              onChange={(event) => writeScale(Number(event.target.value))}
               className="w-24 accent-[#a24b2c] disabled:opacity-40"
             />
             <span className="w-9 tabular-nums">{zoom}%</span>
@@ -163,12 +215,13 @@ export function Gallery({
                   <span
                     className={
                       picking && picked.includes(tile.print.id)
-                        ? "block overflow-hidden bg-white shadow-[0_10px_24px_rgba(40,30,20,0.16)] ring-2 ring-[#a24b2c] ring-offset-2"
-                        : "block overflow-hidden bg-white shadow-[0_10px_24px_rgba(40,30,20,0.16)]"
+                        ? "relative block overflow-hidden bg-white shadow-[0_10px_24px_rgba(40,30,20,0.16)] ring-2 ring-[#a24b2c] ring-offset-2"
+                        : "relative block overflow-hidden bg-white shadow-[0_10px_24px_rgba(40,30,20,0.16)]"
                     }
                     style={{ height: tile.height }}
                   >
                     <TileImage id={tile.print.id} />
+                    <OnWall count={onWall.get(tile.print.id) ?? 0} />
                   </span>
                   <span className="mt-1.5 block truncate text-sm text-[#221f1b]">{tile.print.name.trim() || "Photo"}</span>
                   <span className="block text-xs text-[#746d64]">{formatPair(tile.print.width, tile.print.height, project.unit)}</span>
@@ -179,6 +232,15 @@ export function Gallery({
         </div>
       )}
     </div>
+  );
+}
+
+function OnWall({ count }: { count: number }) {
+  if (!count) return null;
+  return (
+    <span className="pointer-events-none absolute top-1.5 left-1.5 max-w-[calc(100%-12px)] truncate rounded-full bg-[#221f1b]/90 px-2 py-0.5 text-[11px] leading-4 text-[#f6f3ed]">
+      {count === 1 ? "On wall" : `On wall ×${count}`}
+    </span>
   );
 }
 

@@ -1,13 +1,14 @@
 "use client";
 
 import { useRef, useState, type ReactNode } from "react";
-import { printsInArea, type ArrangeAlignment, type ArrangeFrames, type ArrangeRhythm, type ArrangeSize, type ArrangeSpacing } from "@/lib/arrange";
+import { printsInArea, type ArrangeAlignment, type ArrangeBalance, type ArrangeFrames, type ArrangeOptions, type ArrangeRhythm, type ArrangeSize, type ArrangeSpacing, type ArrangeStagger } from "@/lib/arrange";
+import { colorsForAssets } from "@/lib/palette";
 import { useProject } from "@/lib/project";
-import type { Box } from "@/lib/types";
+import type { Box, WallItem } from "@/lib/types";
 import { cn } from "./ui";
 
 const ALIGN_HINT: Record<ArrangeAlignment, string> = {
-  offset: "Rows stagger, and every other print sits a little higher.",
+  offset: "Pieces sit close. A frame does not share a top or bottom with the one beside it.",
   columns: "Prints share a vertical center. Neighboring columns rise and fall.",
   aligned: "Each row shares a center line. The sizes still vary.",
 };
@@ -19,8 +20,8 @@ const SPACING_HINT: Record<ArrangeSpacing, string> = {
 };
 
 const RHYTHM_HINT: Record<ArrangeRhythm, string> = {
-  anchor: "The largest print leads, and the others step down around it.",
-  mixed: "Sizes are shuffled so neighbors are not the same.",
+  anchor: "The largest print sits near the middle. The others fill open spaces around it.",
+  mixed: "Sizes are mixed, and each print drops into an open spot.",
   even: "Similar sizes sit next to each other.",
 };
 
@@ -30,11 +31,25 @@ const FRAME_HINT: Record<ArrangeFrames, string> = {
   varied: "Colors mix from piece to piece. Only prints that already use a wall frame change.",
 };
 
+const STAGGER_HINT: Record<ArrangeStagger, string> = {
+  soft: "Tops and bottoms can sit near each other.",
+  offset: "A frame beside another sits higher or lower, so the edges do not line up.",
+  wild: "Heights jump from piece to piece. Rows do not read as a line.",
+};
+
+const BALANCE_HINT: Record<ArrangeBalance, string> = {
+  loose: "Similar sizes can gather toward one side.",
+  even: "Each size shows up on the left and the right.",
+  strict: "Small frames sit between larger ones, across the whole wall.",
+};
+
 export function ArrangePrints({ children }: { children?: ReactNode }) {
   const project = useProject();
   const [spacing, setSpacing] = useState<ArrangeSpacing>("balanced");
   const [alignment, setAlignment] = useState<ArrangeAlignment>("offset");
+  const [stagger, setStagger] = useState<ArrangeStagger>("offset");
   const [rhythm, setRhythm] = useState<ArrangeRhythm>("anchor");
+  const [balance, setBalance] = useState<ArrangeBalance>("even");
   const [frames, setFrames] = useState<ArrangeFrames>("keep");
   const free = project.items.filter((item) => item.type === "photo" && !item.locked).length;
   const runs = useRef(0);
@@ -45,7 +60,7 @@ export function ArrangePrints({ children }: { children?: ReactNode }) {
     <div className="px-4 py-3">
       <p className="text-[11px] font-medium tracking-[0.14em] text-[#746d64] uppercase">Randomize</p>
       <p className="mt-1 text-xs leading-4 text-[#746d64]">
-        Locked prints stay put, along with TVs, windows, shelves, cabinets, and blank spaces. Each run is a new arrangement across the open wall, with at least 2 inches between pieces.
+        Locked prints stay put, along with TVs, windows, shelves, cabinets, and blank spaces. Each run spreads sizes across the wall, staggers tops and bottoms, and separates similar colors, including a frame that is part of the photo. Pieces stay at least 2 inches apart.
       </p>
       <OptionRow
         label="Alignment"
@@ -58,6 +73,17 @@ export function ArrangePrints({ children }: { children?: ReactNode }) {
         ]}
       />
       <p className="mt-1 text-xs leading-4 text-[#746d64]">{ALIGN_HINT[alignment]}</p>
+      <OptionRow
+        label="Stagger"
+        value={stagger}
+        onChange={setStagger}
+        options={[
+          { value: "soft", label: "Soft" },
+          { value: "offset", label: "Offset" },
+          { value: "wild", label: "Wild" },
+        ]}
+      />
+      <p className="mt-1 text-xs leading-4 text-[#746d64]">{STAGGER_HINT[stagger]}</p>
       <OptionRow
         label="Spacing"
         value={spacing}
@@ -81,6 +107,17 @@ export function ArrangePrints({ children }: { children?: ReactNode }) {
       />
       <p className="mt-1 text-xs leading-4 text-[#746d64]">{RHYTHM_HINT[rhythm]}</p>
       <OptionRow
+        label="Balance"
+        value={balance}
+        onChange={setBalance}
+        options={[
+          { value: "loose", label: "Loose" },
+          { value: "even", label: "Even" },
+          { value: "strict", label: "Strict" },
+        ]}
+      />
+      <p className="mt-1 text-xs leading-4 text-[#746d64]">{BALANCE_HINT[balance]}</p>
+      <OptionRow
         label="Frames"
         value={frames}
         onChange={setFrames}
@@ -100,7 +137,7 @@ export function ArrangePrints({ children }: { children?: ReactNode }) {
           disabled={free === 0}
           onClick={() => {
             runs.current += 1;
-            project.randomize({ spacing, alignment, rhythm, frames, seed: (Date.now() + runs.current * 997) >>> 0 });
+            void placeWithColors(project, { spacing, alignment, stagger, rhythm, balance, frames, seed: (Date.now() + runs.current * 997) >>> 0 });
           }}
           className="w-full rounded-full bg-[#221f1b] px-3 py-2 text-sm text-[#f6f3ed] hover:bg-[#3a342c] disabled:pointer-events-none disabled:opacity-40"
         >
@@ -109,6 +146,11 @@ export function ArrangePrints({ children }: { children?: ReactNode }) {
       </div>
     </div>
   );
+}
+
+function placeWithColors(project: { items: WallItem[]; randomize: (options: ArrangeOptions) => void }, options: ArrangeOptions) {
+  const ids = project.items.flatMap((item) => (item.type === "photo" ? [item.assetId] : []));
+  return colorsForAssets(ids).then((colors) => project.randomize({ ...options, colors }));
 }
 
 function OptionRow<T extends string>({
@@ -163,7 +205,9 @@ export function AreaRandomize({ bounds }: { bounds: Box }) {
   const project = useProject();
   const [spacing, setSpacing] = useState<ArrangeSpacing>("balanced");
   const [alignment, setAlignment] = useState<ArrangeAlignment>("offset");
+  const [stagger, setStagger] = useState<ArrangeStagger>("offset");
   const [rhythm, setRhythm] = useState<ArrangeRhythm>("mixed");
+  const [balance, setBalance] = useState<ArrangeBalance>("even");
   const [frames, setFrames] = useState<ArrangeFrames>("keep");
   const [size, setSize] = useState<ArrangeSize>("mixed");
   const runs = useRef(0);
@@ -195,6 +239,17 @@ export function AreaRandomize({ bounds }: { bounds: Box }) {
       />
       <p className="mt-1 text-xs leading-4 text-[#746d64]">{ALIGN_HINT[alignment]}</p>
       <OptionRow
+        label="Stagger"
+        value={stagger}
+        onChange={setStagger}
+        options={[
+          { value: "soft", label: "Soft" },
+          { value: "offset", label: "Offset" },
+          { value: "wild", label: "Wild" },
+        ]}
+      />
+      <p className="mt-1 text-xs leading-4 text-[#746d64]">{STAGGER_HINT[stagger]}</p>
+      <OptionRow
         label="Spacing"
         value={spacing}
         onChange={setSpacing}
@@ -217,6 +272,17 @@ export function AreaRandomize({ bounds }: { bounds: Box }) {
       />
       <p className="mt-1 text-xs leading-4 text-[#746d64]">{RHYTHM_HINT[rhythm]}</p>
       <OptionRow
+        label="Balance"
+        value={balance}
+        onChange={setBalance}
+        options={[
+          { value: "loose", label: "Loose" },
+          { value: "even", label: "Even" },
+          { value: "strict", label: "Strict" },
+        ]}
+      />
+      <p className="mt-1 text-xs leading-4 text-[#746d64]">{BALANCE_HINT[balance]}</p>
+      <OptionRow
         label="Frames"
         value={frames}
         onChange={setFrames}
@@ -232,10 +298,12 @@ export function AreaRandomize({ bounds }: { bounds: Box }) {
         disabled={moving === 0}
         onClick={() => {
           runs.current += 1;
-          project.randomize({
+          void placeWithColors(project, {
             spacing,
             alignment,
+            stagger,
             rhythm,
+            balance,
             frames,
             size,
             bounds,

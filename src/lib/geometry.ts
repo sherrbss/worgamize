@@ -6,16 +6,47 @@ export function clamp(n: number, min: number, max: number) {
   return Math.min(max, Math.max(min, n));
 }
 
+export function normalizeRotation(value: unknown) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+  const turns = ((value % 360) + 360) % 360;
+  const rounded = Math.round(turns);
+  return rounded === 360 ? 0 : rounded;
+}
+
+export function photoRotation(item: { rotation?: number | null }) {
+  return normalizeRotation(item.rotation);
+}
+
+export function occupiedBox(item: Box & { rotation?: number | null }): Box {
+  const rotation = photoRotation(item);
+  if (!rotation || rotation === 180) return { x: item.x, y: item.y, width: item.width, height: item.height };
+  if (rotation === 90 || rotation === 270) {
+    const width = item.height;
+    const height = item.width;
+    const centerX = item.x + item.width / 2;
+    const centerY = item.y + item.height / 2;
+    return { x: centerX - width / 2, y: centerY - height / 2, width, height };
+  }
+  const rad = (rotation * Math.PI) / 180;
+  const cosine = Math.abs(Math.cos(rad));
+  const sine = Math.abs(Math.sin(rad));
+  const width = item.width * cosine + item.height * sine;
+  const height = item.width * sine + item.height * cosine;
+  const centerX = item.x + item.width / 2;
+  const centerY = item.y + item.height / 2;
+  return { x: centerX - width / 2, y: centerY - height / 2, width, height };
+}
+
 export function clampBox<T extends Box>(box: T, wall: Wall): T {
   const width = clamp(box.width, 1, wall.width);
   const height = clamp(box.height, 1, wall.height);
-  return {
-    ...box,
-    width,
-    height,
-    x: clamp(box.x, 0, wall.width - width),
-    y: clamp(box.y, 0, wall.height - height),
-  };
+  const next = { ...box, width, height };
+  const footprint = occupiedBox(next);
+  const roomX = wall.width - footprint.width;
+  const roomY = wall.height - footprint.height;
+  const footX = roomX >= 0 ? clamp(footprint.x, 0, roomX) : roomX / 2;
+  const footY = roomY >= 0 ? clamp(footprint.y, 0, roomY) : roomY / 2;
+  return { ...next, x: next.x + (footX - footprint.x), y: next.y + (footY - footprint.y) };
 }
 
 export function yForCenter(centerFromFloor: number, height: number, wallHeight: number) {
@@ -150,54 +181,56 @@ export function snapThreshold(pxPerInch: number) {
 }
 
 export function snapPosition(
-  item: Box,
-  others: Box[],
+  item: Box & { rotation?: number | null },
+  others: Array<Box & { rotation?: number | null }>,
   wall: Wall,
   threshold: number,
 ): { x: number; y: number; guides: Guide[]; snappedX: boolean; snappedY: boolean } {
+  const self = occupiedBox(item);
+  const peers = others.map((other) => occupiedBox(other));
   const xTargets: { value: number; guide: number }[] = [
     { value: 0, guide: 0 },
-    { value: (wall.width - item.width) / 2, guide: wall.width / 2 },
-    { value: wall.width - item.width, guide: wall.width },
+    { value: (wall.width - self.width) / 2, guide: wall.width / 2 },
+    { value: wall.width - self.width, guide: wall.width },
   ];
   const yTargets: { value: number; guide: number }[] = [
     { value: 0, guide: 0 },
-    { value: (wall.height - item.height) / 2, guide: wall.height / 2 },
-    { value: wall.height - item.height, guide: wall.height },
+    { value: (wall.height - self.height) / 2, guide: wall.height / 2 },
+    { value: wall.height - self.height, guide: wall.height },
   ];
 
   for (const line of [48, 58]) {
-    const y = line - item.height / 2;
-    if (y >= -0.01 && y <= wall.height - item.height + 0.01) {
+    const y = line - self.height / 2;
+    if (y >= -0.01 && y <= wall.height - self.height + 0.01) {
       yTargets.push({ value: y, guide: line });
     }
   }
 
-  for (const other of others) {
+  for (const other of peers) {
     xTargets.push(
       { value: other.x, guide: other.x },
       { value: other.x + other.width - item.width, guide: other.x + other.width },
       { value: other.x + other.width / 2 - item.width / 2, guide: other.x + other.width / 2 },
       { value: other.x + other.width, guide: other.x + other.width },
-      { value: other.x - item.width, guide: other.x },
+      { value: other.x - self.width, guide: other.x },
     );
     yTargets.push(
       { value: other.y, guide: other.y },
-      { value: other.y + other.height - item.height, guide: other.y + other.height },
-      { value: other.y + other.height / 2 - item.height / 2, guide: other.y + other.height / 2 },
+      { value: other.y + other.height - self.height, guide: other.y + other.height },
+      { value: other.y + other.height / 2 - self.height / 2, guide: other.y + other.height / 2 },
       { value: other.y + other.height, guide: other.y + other.height },
-      { value: other.y - item.height, guide: other.y },
+      { value: other.y - self.height, guide: other.y },
     );
   }
 
-  const sx = pickTarget(item.x, xTargets, threshold);
-  const sy = pickTarget(item.y, yTargets, threshold);
+  const sx = pickTarget(self.x, xTargets, threshold);
+  const sy = pickTarget(self.y, yTargets, threshold);
   let x = sx.value;
   let y = sy.value;
   let guideX = sx.guide;
   let guideY = sy.guide;
-  const maxX = Math.max(0, wall.width - item.width);
-  const maxY = Math.max(0, wall.height - item.height);
+  const maxX = Math.max(0, wall.width - self.width);
+  const maxY = Math.max(0, wall.height - self.height);
   if (x < 0 || x > maxX) {
     x = clamp(x, 0, maxX);
     guideX = null;
@@ -210,7 +243,8 @@ export function snapPosition(
   const guides: Guide[] = [];
   if (guideX != null) guides.push({ axis: "x", at: guideX });
   if (guideY != null) guides.push({ axis: "y", at: guideY });
-  return { x, y, guides, snappedX: guideX != null, snappedY: guideY != null };
+  const origin = footprintOrigin(item, x, y);
+  return { x: origin.x, y: origin.y, guides, snappedX: guideX != null, snappedY: guideY != null };
 }
 
 function pickTarget(
@@ -229,6 +263,11 @@ function pickTarget(
   }
   if (!best) return { value, guide: null as number | null };
   return { value: best.value, guide: best.guide };
+}
+
+function footprintOrigin(item: Box & { rotation?: number | null }, x: number, y: number) {
+  const self = occupiedBox(item);
+  return { x: item.x + (x - self.x), y: item.y + (y - self.y) };
 }
 
 export function settlePosition(
@@ -252,11 +291,18 @@ export function settlePosition(
   return { ...settled, guides: snapped.guides };
 }
 
+function footprintItem(item: WallItem): WallItem {
+  const box = occupiedBox(item);
+  if (box.x === item.x && box.y === item.y && box.width === item.width && box.height === item.height) return item;
+  return { ...item, x: box.x, y: box.y, width: box.width, height: box.height };
+}
+
 function rangesOverlap(a0: number, a1: number, b0: number, b1: number) {
   return Math.min(a1, b1) - Math.max(a0, b0);
 }
 
-export function computeGaps(items: WallItem[], wall: Wall): Gap[] {
+export function computeGaps(source: WallItem[], wall: Wall): Gap[] {
+  const items = source.map(footprintItem);
   const gaps: Gap[] = [];
 
   for (const item of items) {
@@ -491,6 +537,7 @@ export function layoutPhotos(
       frame: "black",
       mat: true,
       locked: false,
+      rotation: 0,
       x: cursor,
       y: yForCenter(58, photo.height, wall.height),
       width: photo.width,
@@ -517,8 +564,9 @@ export function newId() {
   return crypto.randomUUID();
 }
 
-function overlapsAny(box: Box, items: Box[]) {
-  return items.some((other) => overlaps(box, other, 3));
+function overlapsAny(box: Box & { rotation?: number | null }, items: Array<Box & { rotation?: number | null }>) {
+  const footprint = occupiedBox(box);
+  return items.some((other) => overlaps(footprint, occupiedBox(other), 3));
 }
 
 function overlaps(a: Box, b: Box, margin = 0.4) {

@@ -2,7 +2,7 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useCatalog } from "@/lib/catalog";
-import { computeGaps, measureColor, settlePosition } from "@/lib/geometry";
+import { computeGaps, measureColor, photoRotation, settlePosition } from "@/lib/geometry";
 import { planOf } from "@/lib/room";
 import { currentPrintDrag, endPrintDrag, isPrintDrag, printIdFromDrop, subscribePrintDrag } from "@/lib/print-drag";
 import { useProject } from "@/lib/project";
@@ -11,7 +11,7 @@ import { PhotoFace, PieceFace } from "./faces";
 import { GapOverlay, WallDimensions } from "./Measurements";
 import { cn } from "./ui";
 
-export function Canvas2D() {
+export function Canvas2D({ dimUnlocked = false }: { dimUnlocked?: boolean }) {
   const project = useProject();
   const catalog = useCatalog();
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -350,6 +350,7 @@ export function Canvas2D() {
                   key={item.id}
                   item={item}
                   scale={scale}
+                  faded={dimUnlocked && !staysBright(item)}
                   selected={project.selectedIds.includes(item.id)}
                   onPointerDown={onPiecePointerDown}
                 />
@@ -497,31 +498,43 @@ function boxesHit(item: Box, box: Box) {
   return item.x < box.x + width && item.x + item.width > box.x && item.y < box.y + height && item.y + item.height > box.y;
 }
 
+function staysBright(item: WallItem) {
+  return item.type !== "photo" || item.locked;
+}
+
 const WallPiece = memo(function WallPiece({
   item,
   scale,
+  faded,
   selected,
   onPointerDown,
 }: {
   item: WallItem;
   scale: number;
+  faded: boolean;
   selected: boolean;
   onPointerDown: (event: React.PointerEvent<HTMLDivElement>, item: WallItem) => void;
 }) {
+  const rotation = item.type === "photo" ? photoRotation(item) : 0;
   return (
     <div
-      className={cn("absolute cursor-grab touch-none", selected && "z-20 ring-2 ring-[#a24b2c] ring-offset-2")}
+      className={cn("absolute cursor-grab touch-none transition-opacity", selected && "z-20 ring-2 ring-[#a24b2c] ring-offset-2")}
       style={{
         left: item.x * scale,
         bottom: item.y * scale,
         width: item.width * scale,
         height: item.height * scale,
+        opacity: faded ? 0.2 : 1,
+        transform: rotation ? `rotate(${rotation}deg)` : undefined,
       }}
       onPointerDown={(event) => onPointerDown(event, item)}
     >
       {item.type === "photo" ? <PhotoFace item={item} scale={scale} /> : <PieceFace item={item} scale={scale} />}
       {item.type === "photo" && item.locked ? (
-        <span className="pointer-events-none absolute top-0.5 right-0.5 grid h-4 w-4 place-items-center rounded-full bg-[#221f1b]/85 text-[#f6f3ed]">
+        <span
+          className="pointer-events-none absolute top-0.5 right-0.5 grid h-4 w-4 place-items-center rounded-full bg-[#221f1b]/85 text-[#f6f3ed]"
+          style={rotation ? { transform: `rotate(${-rotation}deg)` } : undefined}
+        >
           <svg width="10" height="10" viewBox="0 0 14 14" fill="none" aria-hidden="true">
             <rect x="2.25" y="6" width="9.5" height="6.5" rx="1.25" stroke="currentColor" strokeWidth="1.4" />
             <path d="M4.25 6V4.4a2.75 2.75 0 0 1 5.5 0V6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
