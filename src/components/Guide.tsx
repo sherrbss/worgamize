@@ -49,10 +49,10 @@ export function Guide() {
 
         <Section id="using" title="Using it">
           <Block title="Design and Gallery">
-            Design is the wall. The plan is the flat view, and the room is the same wall in 3D. Switch them with the control at the top right of the canvas. Gallery is every print, drawn at its real proportions. Sort by when it was added, name, width, height, or size, and use Scale to shrink the grid when you want more on screen. The library on the left stays available in both tabs.
+            Design is the room. The plan shows each wall side by side, and the room joins those walls in 3D. Switch them with the control at the top right of the canvas. Gallery is every print, drawn at its real proportions. Sort by when it was added, name, width, height, or size, and use Scale to shrink the grid when you want more on screen. The library on the left stays available in both tabs.
           </Block>
-          <Block title="A new wall">
-            The name at the top of the left sidebar is the wall you are working on. Open it and choose New wall. Each wall keeps its own size, color, and everything hung on it. Your prints stay in one shared library.
+          <Block title="Projects">
+            Projects, at the top of the left sidebar, lists every room. Open one and you are back in the editor. A project can be a single wall, an L with the corner on the left, an L with the corner on the right, or a U. Each wall has its own width and height. The plan lays them next to each other. The room view connects them. Your prints stay in one shared library.
           </Block>
           <Block title="Putting a piece on the wall">
             From Design, drag a print from the library onto the wall. From either tab, click a print and choose Hang. Hang closes the photo and switches to Design, with the piece selected. If the photo is already framed, the wall frame starts off so you do not add a second one. You can turn Framed on or off for any piece after it is hung.
@@ -66,6 +66,15 @@ export function Guide() {
           <Block title="Inches and centimeters">
             The in and cm switch in the top bar changes every measurement on the wall, in the library, and in the gallery. The stored size does not change. Only the numbers you read and type do.
           </Block>
+          <Block title="Lock and randomize">
+            Lock a print from the wall list or the right sidebar and it stays where it is. TVs, windows, shelves, cabinets, and blank spaces always stay put. Randomize, under the library, restacks the unlocked prints across the open wall. Each run is a different arrangement, and pieces stay at least 2 inches apart. Offset staggers the rows, Columns lines prints up on shared centers, and Aligned gives each row one center line. Spacing, how sizes are grouped, and frame colors can be changed before each run. Print sizes stay as measured, and frame colors change only on prints that already use a wall frame. Undo puts the previous arrangement back.
+          </Block>
+          <Block title="Selecting">
+            Hold Shift and drag across prints to select several. The right sidebar can frame them, lock them, or remove them together. Hold Command and drag to mark an area of the wall. Randomize then rearranges the unlocked prints in that area, with the same spacing, alignment, grouping, and frame choices, plus a target size of small, medium, large, or mixed. Escape clears either selection.
+          </Block>
+          <Block title="Gallery select">
+            Select, at the top of the gallery, lets you click several photos. Add to wall hangs them, and Delete removes them from the library. Pieces already on a wall stay there. Escape clears the selection and turns Select off.
+          </Block>
           <Block title="Gaps">
             Gaps draws the space between pieces, and from each piece to the edge of the wall. Turn it off when you want a clean look at the arrangement. The G key toggles it while you are in Design.
           </Block>
@@ -73,7 +82,7 @@ export function Guide() {
 
         <Section id="privacy" title="Your photos stay on this device">
           <p className="text-sm leading-6 text-[#221f1b]">
-            Worgamize collects no data. Nothing is uploaded. Prints, photos, and walls are stored in this browser, so a project on this computer is not on your phone or another computer. Clearing this site’s data, or using a private window, starts you over.
+            Worgamize collects no data. Nothing is uploaded. Prints, photos, and projects are stored in this browser, so a project on this computer is not on your phone or another computer. Clearing this site’s data, or using a private window, starts you over.
           </p>
         </Section>
       </article>

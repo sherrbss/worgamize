@@ -490,6 +490,7 @@ export function layoutPhotos(
       framed: true,
       frame: "black",
       mat: true,
+      locked: false,
       x: cursor,
       y: yForCenter(58, photo.height, wall.height),
       width: photo.width,

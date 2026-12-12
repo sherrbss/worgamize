@@ -8,8 +8,10 @@ import { useCatalog } from "@/lib/catalog";
 import {
   Box3,
   CanvasTexture,
+  Group,
   Mesh,
   MeshBasicMaterial,
+  PerspectiveCamera,
   PlaneGeometry,
   Quaternion,
   Raycaster,
@@ -23,28 +25,20 @@ import {
 } from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import { computeGaps, formatLength, frameInsets, measureColor, photoIsFramed, seamTone, settlePosition, tvBox } from "@/lib/geometry";
+import { roomFrame, wallPose } from "@/lib/room";
 import { currentPrintDrag, endPrintDrag, printIdFromDrop, subscribePrintDrag } from "@/lib/print-drag";
 import { useProject } from "@/lib/project";
 import type { BlankItem, CabinetItem, Gap, Guide, PhotoItem, ShelfItem, TvItem, Wall, WallItem, WindowItem } from "@/lib/types";
 
 let hangPrintAt: (clientX: number, clientY: number, id: string) => void = () => {};
 
+const initialCamera = { fov: 32, near: 2, far: 4000, position: [80, 40, 240] as [number, number, number] };
+
 export default function Canvas3D() {
-  const { wall } = useProject();
   const draggingPrint = useSyncExternalStore(subscribePrintDrag, currentPrintDrag, () => null);
   return (
     <div className="relative h-full min-h-0 bg-[#e6e1d6]">
-      <Canvas
-        shadows
-        dpr={[1, 1.75]}
-        camera={{
-          position: [wall.width * 0.58, wall.height * 0.38, Math.max(wall.width, wall.height) * 1.65],
-          fov: 32,
-          near: 0.1,
-          far: 8000,
-        }}
-        gl={{ antialias: true }}
-      >
+      <Canvas shadows frameloop="demand" dpr={[1, 1.5]} camera={initialCamera} gl={{ antialias: true }}>
         <color attach="background" args={["#e4dfd6"]} />
         <Suspense fallback={null}>
           <Room />
@@ -79,33 +73,46 @@ function Room() {
   const controls = useRef<OrbitControlsImpl>(null);
   const [guides, setGuides] = useState<Guide[]>([]);
   const [dragging, setDragging] = useState(false);
-  const drag = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
+  const drag = useRef<{ id: string; offsetX: number; offsetY: number; segmentId: string } | null>(null);
   const plane = useMemo(() => new Mesh(new PlaneGeometry(1, 1), new MeshBasicMaterial()), []);
   const raycaster = useMemo(() => new Raycaster(), []);
   const pointer = useMemo(() => new Vector2(), []);
   const pieceBox = useMemo(() => new Box3(), []);
-  const { camera, gl } = useThree();
+  const { camera, gl, invalidate, size } = useThree();
   const projectRef = useRef(project);
   const catalogRef = useRef(catalog);
   const itemsRef = useRef(project.items);
   const wallRef = useRef(project.wall);
+  const segmentsRef = useRef(project.segments);
+  const groups = useRef(new Map<string, Group>());
   const unitRef = useRef(project.unit);
   const domRef = useRef<HTMLCanvasElement | null>(null);
+  const frame = roomFrame(project.segments);
+  const frameKey = project.segments.map((segment) => `${segment.role}:${segment.wall.width}x${segment.wall.height}`).join("|");
+  const lean = frame.left && !frame.right ? 1 : frame.right && !frame.left ? -1 : 0;
 
   useLayoutEffect(() => {
     projectRef.current = project;
     catalogRef.current = catalog;
     itemsRef.current = project.items;
+    segmentsRef.current = project.segments;
     wallRef.current = project.wall;
     unitRef.current = project.unit;
     domRef.current = gl.domElement;
     hangPrintAt = (clientX, clientY, id) => {
       const print = catalogRef.current.prints.find((entry) => entry.id === id);
       if (!print) return;
-      placePlane(plane, wallRef.current);
-      const hit = hitWall({ clientX, clientY }, gl.domElement, camera, raycaster, pointer, plane);
-      if (!hit) return;
-      projectRef.current.hangPrint(print, hit.x, hit.y);
+      let best: { id: string; x: number; y: number; distance: number } | null = null;
+      for (const segment of segmentsRef.current) {
+        const group = groups.current.get(segment.id) ?? null;
+        placePlane(plane, segment.wall, group);
+        const hit = hitWall({ clientX, clientY }, gl.domElement, camera, raycaster, pointer, plane, group);
+        if (!hit || hit.x < 0 || hit.y < 0 || hit.x > segment.wall.width || hit.y > segment.wall.height) continue;
+        if (!best || hit.distance < best.distance) best = { id: segment.id, x: hit.x, y: hit.y, distance: hit.distance };
+      }
+      if (!best) return;
+      if (best.id !== projectRef.current.activeSegmentId) projectRef.current.selectSegment(best.id);
+      projectRef.current.hangPrint(print, best.x, best.y);
     };
     return () => {
       hangPrintAt = () => {};
@@ -113,30 +120,46 @@ function Room() {
   });
 
   useEffect(() => {
-    camera.position.set(
-      project.wall.width * 0.58,
-      project.wall.height * 0.38,
-      Math.max(project.wall.width, project.wall.height) * 1.65,
-    );
-    camera.lookAt(project.wall.width / 2, project.wall.height * 0.46, 0);
-    controls.current?.target.set(project.wall.width / 2, project.wall.height * 0.46, 0);
+    const span = Math.max(frame.width, frame.height, frame.depth, 96);
+    camera.near = 1;
+    camera.far = span * 24;
+    camera.updateProjectionMatrix();
+    const fov = camera instanceof PerspectiveCamera ? camera.fov : 32;
+    const vFov = (fov * Math.PI) / 180;
+    const aspect = size.width / Math.max(1, size.height);
+    const hFov = 2 * Math.atan(Math.tan(vFov / 2) * aspect);
+    const lookX = frame.width * 0.5;
+    const lookY = frame.height * 0.42;
+    const lookZ = frame.depth * 0.12;
+    const across = frame.depth > 0 ? Math.hypot(frame.width, frame.depth) : frame.width;
+    const halfW = across * 0.62;
+    const halfH = frame.height * 0.62;
+    const dist = Math.max(halfH / Math.tan(vFov / 2), halfW / Math.tan(Math.max(0.2, hFov) / 2)) * 1.18;
+    camera.position.set(lookX + dist * 0.22 * lean, lookY + dist * 0.06, lookZ + dist);
+    camera.lookAt(lookX, lookY, lookZ);
+    controls.current?.target.set(lookX, lookY, lookZ);
     controls.current?.update();
-  }, [camera, project.wall.height, project.wall.width]);
+    invalidate();
+  }, [camera, frame.depth, frame.height, frame.width, frameKey, invalidate, lean, size.height, size.width]);
 
   useEffect(() => {
     const element = gl.domElement;
     const move = (event: PointerEvent) => {
       const active = drag.current;
       if (!active) return;
-      placePlane(plane, wallRef.current);
-      const hit = hitWall(event, element, camera, raycaster, pointer, plane);
+      const segment = segmentsRef.current.find((entry) => entry.id === active.segmentId);
+      if (!segment) return;
+      const group = groups.current.get(segment.id) ?? null;
+      placePlane(plane, segment.wall, group);
+      const hit = hitWall(event, element, camera, raycaster, pointer, plane, group);
       if (!hit) return;
-      const current = itemsRef.current.find((item) => item.id === active.id);
+      const pieces = segment.items;
+      const current = pieces.find((item) => item.id === active.id);
       if (!current) return;
       const settled = settlePosition(
         { ...current, x: hit.x - active.offsetX, y: hit.y - active.offsetY },
-        itemsRef.current.filter((item) => item.id !== active.id),
-        wallRef.current,
+        pieces.filter((item) => item.id !== active.id),
+        segment.wall,
         unitRef.current,
         8,
         event.altKey,
@@ -172,15 +195,18 @@ function Room() {
     event.stopPropagation();
     const element = domRef.current;
     if (!element) return;
-    placePlane(plane, wallRef.current);
-    const hit = hitWall(event.nativeEvent, element, camera, raycaster, pointer, plane);
+    const segment = segmentsRef.current.find((entry) => entry.items.some((piece) => piece.id === item.id));
+    if (!segment) return;
+    const group = groups.current.get(segment.id) ?? null;
+    placePlane(plane, segment.wall, group);
+    const hit = hitWall(event.nativeEvent, element, camera, raycaster, pointer, plane, group);
     if (!hit) return;
     projectRef.current.commit();
     projectRef.current.select(item.id);
     if (controls.current) controls.current.enabled = false;
     setDragging(true);
     element.style.cursor = "grabbing";
-    drag.current = { id: item.id, offsetX: hit.x - item.x, offsetY: hit.y - item.y };
+    drag.current = { id: item.id, offsetX: hit.x - item.x, offsetY: hit.y - item.y, segmentId: segment.id };
     try {
       element.setPointerCapture(event.nativeEvent.pointerId);
     } catch {
@@ -188,89 +214,110 @@ function Room() {
     }
   }
 
-  const gaps = project.showGaps ? computeGaps(project.items, project.wall) : [];
-  const line = measureColor(project.wall.color);
+  const span = Math.max(frame.width, frame.height, frame.depth, 96);
+  const floorWide = frame.depth < 1;
 
   return (
     <>
       <ambientLight intensity={0.62} />
       <hemisphereLight args={["#f7f1e6", "#cfc4b4", 0.38]} />
       <directionalLight
-        position={[project.wall.width * 0.2, project.wall.height * 1.35, project.wall.width * 0.9]}
+        position={[frame.width * 0.15, frame.height * 1.45, frame.depth + frame.width * 0.55]}
         intensity={2.35}
         castShadow
         shadow-mapSize-width={2048}
         shadow-mapSize-height={2048}
-        shadow-camera-near={8}
-        shadow-camera-far={project.wall.width * 5}
-        shadow-camera-left={-project.wall.width}
-        shadow-camera-right={project.wall.width * 1.4}
-        shadow-camera-top={project.wall.height * 1.2}
-        shadow-camera-bottom={-30}
-        shadow-bias={-0.00035}
+        shadow-camera-near={12}
+        shadow-camera-far={span * 6}
+        shadow-camera-left={-span}
+        shadow-camera-right={span * 1.4}
+        shadow-camera-top={span}
+        shadow-camera-bottom={-span * 0.4}
+        shadow-bias={-0.002}
+        shadow-normalBias={0.6}
       />
       <mesh
         rotation={[-Math.PI / 2, 0, 0]}
-        position={[project.wall.width / 2, -0.02, 40]}
+        position={floorWide ? [frame.width / 2, -0.02, 40] : [frame.width / 2, -0.02, frame.depth / 2]}
         receiveShadow
         onPointerDown={(event) => {
           event.stopPropagation();
           project.select(null);
         }}
       >
-        <planeGeometry args={[project.wall.width * 3.2, project.wall.width * 2.2]} />
+        <planeGeometry args={floorWide ? [frame.width * 3.2, frame.width * 2.2] : [frame.width + frame.depth + 160, frame.depth + 160]} />
         <meshStandardMaterial color="#d9d2c6" roughness={1} />
       </mesh>
-      <mesh
-        position={[project.wall.width / 2, project.wall.height / 2, -2]}
-        receiveShadow
-        onPointerDown={(event) => {
-          event.stopPropagation();
-          project.select(null);
-        }}
-      >
-        <boxGeometry args={[project.wall.width, project.wall.height, 4]} />
-        <meshStandardMaterial color={project.wall.color} roughness={0.95} />
-      </mesh>
-      <mesh position={[project.wall.width / 2, 2.1, 0.32]} receiveShadow>
-        <boxGeometry args={[project.wall.width, 4.2, 0.55]} />
-        <meshStandardMaterial color="#f6f3ec" roughness={0.82} />
-      </mesh>
 
-      {project.items.map((item) => (
-        <group
-          key={item.id}
-          onPointerDown={(event) => beginDrag(item, event)}
-          onPointerOver={(event) => {
-            event.stopPropagation();
-            if (!drag.current && domRef.current) domRef.current.style.cursor = "grab";
-          }}
-          onPointerOut={() => {
-            if (!drag.current && domRef.current) domRef.current.style.cursor = "auto";
-          }}
-        >
-          <PieceMesh item={item} selected={item.id === project.selectedId} />
-        </group>
-      ))}
-
-      {guides.map((guide) =>
-        guide.axis === "x" ? (
-          <DimLine key={`x-${guide.at}`} a={[guide.at, 0, 2.2]} b={[guide.at, project.wall.height, 2.2]} color={line} />
-        ) : (
-          <DimLine key={`y-${guide.at}`} a={[0, guide.at, 2.2]} b={[project.wall.width, guide.at, 2.2]} color={line} />
-        ),
-      )}
-      <WallDims wall={project.wall} unit={project.unit} />
-      {project.showGaps ? <GapDims gaps={gaps} unit={project.unit} color={line} selectedId={project.selectedId} /> : null}
+      {project.segments.map((segment) => {
+        const pose = wallPose(segment.role, frame);
+        const line = measureColor(segment.wall.color);
+        const gaps = project.showGaps ? computeGaps(segment.items, segment.wall) : [];
+        const active = segment.id === project.activeSegmentId;
+        return (
+          <group
+            key={segment.id}
+            ref={(node) => {
+              if (node) groups.current.set(segment.id, node);
+              else groups.current.delete(segment.id);
+            }}
+            position={pose.position}
+            rotation={pose.rotation}
+          >
+            <mesh
+              position={[segment.wall.width / 2, segment.wall.height / 2, -2]}
+              receiveShadow
+              onPointerDown={(event) => {
+                event.stopPropagation();
+                if (!active) project.selectSegment(segment.id);
+                else project.select(null);
+              }}
+            >
+              <boxGeometry args={[segment.wall.width, segment.wall.height, 4]} />
+              <meshStandardMaterial color={segment.wall.color} roughness={0.95} />
+            </mesh>
+            <mesh position={[segment.wall.width / 2, 2.1, 0.32]} receiveShadow>
+              <boxGeometry args={[segment.wall.width, 4.2, 0.55]} />
+              <meshStandardMaterial color="#f6f3ec" roughness={0.82} />
+            </mesh>
+            {segment.items.map((item) => (
+              <group
+                key={item.id}
+                onPointerDown={(event) => beginDrag(item, event)}
+                onPointerOver={(event) => {
+                  event.stopPropagation();
+                  if (!drag.current && domRef.current) domRef.current.style.cursor = "grab";
+                }}
+                onPointerOut={() => {
+                  if (!drag.current && domRef.current) domRef.current.style.cursor = "auto";
+                }}
+              >
+                <PieceMesh item={item} selected={project.selectedIds.includes(item.id)} />
+              </group>
+            ))}
+            {active
+              ? guides.map((guide) =>
+                  guide.axis === "x" ? (
+                    <DimLine key={`x-${guide.at}`} a={[guide.at, 0, 2.2]} b={[guide.at, segment.wall.height, 2.2]} color={line} />
+                  ) : (
+                    <DimLine key={`y-${guide.at}`} a={[0, guide.at, 2.2]} b={[segment.wall.width, guide.at, 2.2]} color={line} />
+                  ),
+                )
+              : null}
+            <WallDims wall={segment.wall} unit={project.unit} />
+            {project.showGaps ? <GapDims gaps={gaps} unit={project.unit} color={line} selectedId={project.selectedId} /> : null}
+          </group>
+        );
+      })}
       <OrbitControls
         ref={controls}
         enabled={!dragging}
         enableDamping
-        dampingFactor={0.08}
-        minPolarAngle={0.2}
-        maxPolarAngle={Math.PI / 2 - 0.03}
+        dampingFactor={0.12}
+        minPolarAngle={0.15}
+        maxPolarAngle={Math.PI / 2 - 0.04}
         minDistance={20}
-        maxDistance={Math.max(project.wall.width, project.wall.height) * 2.8}
+        maxDistance={span * 12}
       />
     </>
   );
@@ -309,14 +356,14 @@ function PhotoMesh({ item, url, selected }: { item: PhotoItem; url: string; sele
         <meshStandardMaterial color={color} roughness={framed && item.frame === "oak" ? 0.5 : 0.8} metalness={framed && item.frame === "black" ? 0.14 : 0} />
       </mesh>
       {insets.mat > 0 ? (
-        <mesh position={[0, 0, depth / 2 + 0.012]}>
+        <mesh position={[0, 0, depth / 2 + 0.08]}>
           <planeGeometry args={[Math.max(0.2, item.width - insets.frame * 2), Math.max(0.2, item.height - insets.frame * 2)]} />
-          <meshStandardMaterial color="#f6f1e6" roughness={0.95} />
+          <meshStandardMaterial color="#f6f1e6" roughness={0.95} polygonOffset polygonOffsetFactor={-1} polygonOffsetUnits={-2} />
         </mesh>
       ) : null}
-      <mesh position={[0, 0, depth / 2 + 0.03]}>
+      <mesh position={[0, 0, depth / 2 + 0.16]}>
         <planeGeometry args={[openingW, openingH]} />
-        <meshBasicMaterial map={texture} toneMapped={false} />
+        <meshBasicMaterial map={texture} toneMapped={false} polygonOffset polygonOffsetFactor={-2} polygonOffsetUnits={-4} />
       </mesh>
       {selected ? <SelectionFrame width={item.width} height={item.height} depth={depth} /> : null}
     </group>
@@ -630,6 +677,9 @@ function pointerHitsPiece(
   return false;
 }
 
+const labelPoint = new Vector3();
+const localHit = new Vector3();
+
 function Label({ position, text, hot = false }: { position: [number, number, number]; text: string; hot?: boolean }) {
   const texture = useMemo(() => makeLabelTexture(text, hot), [hot, text]);
   const ref = useRef<Sprite>(null);
@@ -637,7 +687,8 @@ function Label({ position, text, hot = false }: { position: [number, number, num
   useFrame(({ camera }) => {
     const sprite = ref.current;
     if (!sprite) return;
-    const distance = camera.position.distanceTo(sprite.position);
+    sprite.getWorldPosition(labelPoint);
+    const distance = camera.position.distanceTo(labelPoint);
     const height = Math.max(2.4, distance * 0.042);
     const image = texture.image as { width: number; height: number };
     const aspect = image.width / image.height;
@@ -678,21 +729,38 @@ function makeLabelTexture(text: string, hot: boolean) {
   return texture;
 }
 
-function placePlane(plane: Mesh, wall: Wall) {
-  plane.position.set(wall.width / 2, wall.height / 2, 0);
+function placePlane(plane: Mesh, wall: Wall, group: Group | null) {
+  plane.position.set(wall.width / 2, wall.height / 2, 0.05);
+  plane.rotation.set(0, 0, 0);
   plane.scale.set(wall.width, wall.height, 1);
   plane.updateMatrix();
-  plane.matrixWorld.copy(plane.matrix);
+  if (group) {
+    group.updateWorldMatrix(true, false);
+    plane.matrixWorld.multiplyMatrices(group.matrixWorld, plane.matrix);
+  } else {
+    plane.matrixWorld.copy(plane.matrix);
+  }
 }
 
-function hitWall(event: { clientX: number; clientY: number }, element: HTMLCanvasElement, camera: Camera, raycaster: Raycaster, pointer: Vector2, plane: Mesh) {
+function hitWall(
+  event: { clientX: number; clientY: number },
+  element: HTMLCanvasElement,
+  camera: Camera,
+  raycaster: Raycaster,
+  pointer: Vector2,
+  plane: Mesh,
+  group: Group | null,
+) {
   const rect = element.getBoundingClientRect();
   pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
   raycaster.setFromCamera(pointer, camera);
   const hits: Intersection[] = [];
   plane.raycast(raycaster, hits);
   hits.sort((a, b) => a.distance - b.distance);
-  return hits[0]?.point ?? null;
+  const hit = hits[0];
+  if (!hit) return null;
+  const point = group ? group.worldToLocal(localHit.copy(hit.point)) : hit.point;
+  return { x: point.x, y: point.y, distance: hit.distance };
 }
 
 function useSky() {

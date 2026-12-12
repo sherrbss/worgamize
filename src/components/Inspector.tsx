@@ -17,22 +17,53 @@ import {
   type WindowItem,
 } from "@/lib/types";
 import type { ReactNode } from "react";
+import { AreaRandomize } from "./ArrangePrints";
 import { FieldLabel, LengthField, Segmented, cn } from "./ui";
 
 export function Inspector({
   libraryPrint,
   onLibraryClose,
   onHangLibraryPrint,
+  picking,
+  onHangPicked,
+  onDeletePicked,
 }: {
   libraryPrint: LibraryPhoto | null;
   onLibraryClose: () => void;
   onHangLibraryPrint: (print: LibraryPhoto) => void;
+  picking: string[] | null;
+  onHangPicked: () => void;
+  onDeletePicked: () => void;
 }) {
   const project = useProject();
   const item = project.selected;
+  const pickedPhotos = project.allItems.filter((entry): entry is PhotoItem => entry.type === "photo" && project.selectedIds.includes(entry.id));
+
+  if (picking) {
+    return <GalleryPickPanel ids={picking} onHang={onHangPicked} onDelete={onDeletePicked} />;
+  }
 
   if (libraryPrint) {
     return <LibraryPrintPanel print={libraryPrint} onClose={onLibraryClose} onHang={onHangLibraryPrint} />;
+  }
+
+  if (project.area) {
+    return (
+      <aside className="min-h-0 overflow-y-auto border-l border-[#e3ddd3] bg-[#f6f3ed] px-5 py-5">
+        <p className="text-[11px] font-medium tracking-[0.14em] text-[#746d64] uppercase">Area</p>
+        <h2 className="font-display text-[1.7rem] leading-tight text-[#221f1b]">This area</h2>
+        <p className="mt-3 text-sm leading-6 text-[#746d64]">
+          Randomize rearranges unlocked prints in this rectangle. Locked prints, TVs, windows, shelves, cabinets, and blank spaces stay put. Prints that do not fit stay where they are. If nothing unlocked is here, matching prints are brought in from the rest of the wall. Each run is a new arrangement, with at least 2 inches between pieces. Escape clears the area.
+        </p>
+        <div className="mt-2">
+          <AreaRandomize bounds={project.area} />
+        </div>
+      </aside>
+    );
+  }
+
+  if (pickedPhotos.length > 1) {
+    return <PhotoSelection photos={pickedPhotos} />;
   }
 
   if (!item) {
@@ -40,9 +71,11 @@ export function Inspector({
       <aside className="min-h-0 overflow-y-auto border-l border-[#e3ddd3] bg-[#f6f3ed] px-5 py-5">
         <p className="font-display text-[1.7rem] leading-none text-[#221f1b]">Arrange</p>
         <p className="mt-3 text-sm leading-6 text-[#746d64]">
-          Drag a print from the library onto the wall. Scroll to zoom the plan, and drag the empty margin to pan. Gap lines show the space between pieces, and from each piece to the wall.
+          Drag a print from the library onto the wall. Scroll to zoom the plan, and drag the empty margin to pan. Gap lines show the space between pieces, and from each piece to the wall. Lock the prints that should stay, then randomize the rest from the left sidebar.
         </p>
         <dl className="mt-6 space-y-2 text-sm text-[#221f1b]">
+          <Shortcut keys="Shift-drag" text="Select several prints" />
+          <Shortcut keys="⌘-drag" text="Mark an area" />
           <Shortcut keys="Arrows" text="Nudge the selection" />
           <Shortcut keys="Shift" text="Nudge farther" />
           <Shortcut keys="Alt" text="Drag without snapping" />
@@ -61,8 +94,28 @@ export function Inspector({
           <p className="text-[11px] font-medium tracking-[0.14em] text-[#746d64] uppercase">{item.type}</p>
           <h2 className="font-display text-[1.7rem] leading-tight text-[#221f1b]">{itemLabel(item)}</h2>
         </div>
+        {item.type === "photo" ? (
+          <button
+            type="button"
+            aria-pressed={item.locked}
+            onClick={() => {
+              project.commit();
+              project.updateItem(item.id, { locked: !item.locked });
+            }}
+            className={cn(
+              "mt-1 shrink-0 rounded-full px-3 py-1 text-xs",
+              item.locked ? "bg-[#221f1b] text-[#f6f3ed]" : "bg-[#ece7de] text-[#221f1b] hover:bg-[#e3ddd3]",
+            )}
+          >
+            {item.locked ? "Locked" : "Lock"}
+          </button>
+        ) : null}
       </div>
       <p className="mt-2 text-sm text-[#746d64]">{sizeLine(item, project.unit)}</p>
+      {item.type === "photo" && item.locked ? (
+        <p className="mt-1 text-xs leading-5 text-[#746d64]">This print stays put when you randomize.</p>
+      ) : null}
+      {item.type !== "photo" ? <p className="mt-1 text-xs leading-5 text-[#746d64]">Stays put when you randomize prints.</p> : null}
 
       <div className="mt-5 flex flex-col gap-4">
         {item.type === "photo" ? <PhotoFields item={item} /> : null}
@@ -576,6 +629,100 @@ function sizeLine(item: WallItem, unit: Parameters<typeof formatPair>[2]) {
     return `${face} · ${formatLength(item.depth, unit)} deep`;
   }
   return `${face} on the wall`;
+}
+
+function PhotoSelection({ photos }: { photos: PhotoItem[] }) {
+  const project = useProject();
+  const ids = photos.map((photo) => photo.id);
+  const framedOn = photos.every((photo) => photo.framed !== false && photo.frame !== "none");
+  const framedOff = photos.every((photo) => photo.framed === false || photo.frame === "none");
+  const allLocked = photos.every((photo) => photo.locked);
+  const someLocked = photos.some((photo) => photo.locked);
+
+  return (
+    <aside className="min-h-0 overflow-y-auto border-l border-[#e3ddd3] bg-[#f6f3ed] px-5 py-5">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-[11px] font-medium tracking-[0.14em] text-[#746d64] uppercase">Selection</p>
+          <h2 className="font-display text-[1.7rem] leading-tight text-[#221f1b]">{photos.length} prints</h2>
+        </div>
+        <button
+          type="button"
+          aria-pressed={allLocked}
+          onClick={() => {
+            project.commit();
+            project.updatePhotos(ids, { locked: !allLocked });
+          }}
+          className={cn(
+            "mt-1 shrink-0 rounded-full px-3 py-1 text-xs",
+            allLocked ? "bg-[#221f1b] text-[#f6f3ed]" : "bg-[#ece7de] text-[#221f1b] hover:bg-[#e3ddd3]",
+          )}
+        >
+          {allLocked ? "Locked" : someLocked ? "Mixed" : "Lock"}
+        </button>
+      </div>
+      <p className="mt-3 text-sm leading-6 text-[#746d64]">Framed and lock apply to every print in this selection. Escape clears it.</p>
+      <label className="mt-5 flex items-start gap-2 text-sm text-[#221f1b]">
+        <input
+          type="checkbox"
+          className="mt-0.5"
+          checked={framedOn}
+          ref={(node) => {
+            if (node) node.indeterminate = !framedOn && !framedOff;
+          }}
+          onChange={(event) => {
+            project.commit();
+            project.updatePhotos(ids, { framed: event.target.checked, mat: event.target.checked });
+          }}
+        />
+        <span>
+          <span className="block">Framed</span>
+          <span className="block text-xs leading-5 text-[#746d64]">Adds a frame on the wall. You can leave this off for any photo.</span>
+        </span>
+      </label>
+      <button
+        type="button"
+        onClick={() => {
+          if (window.confirm(`Remove ${photos.length} prints from the wall?`)) project.removePhotos(ids);
+        }}
+        className="mt-6 rounded-full bg-white px-3 py-1.5 text-sm text-[#a24b2c] ring-1 ring-[#e3ddd3] hover:ring-[#cfc6b8]"
+      >
+        Remove
+      </button>
+    </aside>
+  );
+}
+
+function GalleryPickPanel({ ids, onHang, onDelete }: { ids: string[]; onHang: () => void; onDelete: () => void }) {
+  const catalog = useCatalog();
+  const count = catalog.prints.filter((print) => ids.includes(print.id)).length;
+  return (
+    <aside className="min-h-0 overflow-y-auto border-l border-[#e3ddd3] bg-[#f6f3ed] px-5 py-5">
+      <p className="text-[11px] font-medium tracking-[0.14em] text-[#746d64] uppercase">Gallery</p>
+      <h2 className="font-display text-[1.7rem] leading-tight text-[#221f1b]">{count ? `${count} ${count === 1 ? "photo" : "photos"}` : "Select photos"}</h2>
+      <p className="mt-3 text-sm leading-6 text-[#746d64]">
+        Add the selected photos to the wall, or delete them from the library. Pieces already hung stay on the wall. Escape clears the selection and leaves select mode.
+      </p>
+      <div className="mt-6 flex flex-col items-start gap-2">
+        <button
+          type="button"
+          disabled={count === 0}
+          onClick={onHang}
+          className="rounded-full bg-[#221f1b] px-3 py-1.5 text-sm text-[#f6f3ed] hover:bg-[#3a342c] disabled:pointer-events-none disabled:opacity-40"
+        >
+          Add to wall
+        </button>
+        <button
+          type="button"
+          disabled={count === 0}
+          onClick={onDelete}
+          className="rounded-full bg-white px-3 py-1.5 text-sm text-[#a24b2c] ring-1 ring-[#e3ddd3] hover:ring-[#cfc6b8] disabled:pointer-events-none disabled:opacity-40"
+        >
+          Delete
+        </button>
+      </div>
+    </aside>
+  );
 }
 
 function placeLabel(type: WallItem["type"]) {

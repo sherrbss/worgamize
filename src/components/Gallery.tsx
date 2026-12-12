@@ -11,7 +11,19 @@ const GAP = 14;
 
 type GallerySort = "added" | "name" | "width" | "height" | "size";
 
-export function Gallery({ onOpen }: { onOpen: (id: string) => void }) {
+export function Gallery({
+  onOpen,
+  picking,
+  picked,
+  onTogglePicking,
+  onTogglePrint,
+}: {
+  onOpen: (id: string) => void;
+  picking: boolean;
+  picked: string[];
+  onTogglePicking: () => void;
+  onTogglePrint: (id: string) => void;
+}) {
   const catalog = useCatalog();
   const project = useProject();
   const frameRef = useRef<HTMLDivElement>(null);
@@ -58,6 +70,19 @@ export function Gallery({ onOpen }: { onOpen: (id: string) => void }) {
           <p className="mt-2 text-sm text-[#746d64]">
             {catalog.ready ? `${catalog.prints.length} ${catalog.prints.length === 1 ? "print" : "prints"}, drawn at their sizes.` : "Opening the library…"}
           </p>
+          <button
+            type="button"
+            aria-pressed={picking}
+            disabled={!catalog.ready}
+            onClick={onTogglePicking}
+            className={
+              picking
+                ? "mt-3 rounded-full bg-[#221f1b] px-3 py-1 text-sm text-[#f6f3ed]"
+                : "mt-3 rounded-full bg-white px-3 py-1 text-sm text-[#221f1b] ring-1 ring-[#e3ddd3] hover:ring-[#cfc6b8] disabled:opacity-40"
+            }
+          >
+            {picking ? "Selecting" : "Select"}
+          </button>
         </div>
         <div className="flex items-center gap-4">
           <label className="flex items-center gap-2 text-sm text-[#746d64]">
@@ -130,12 +155,17 @@ export function Gallery({ onOpen }: { onOpen: (id: string) => void }) {
                 <button
                   key={tile.print.id}
                   type="button"
-                  onClick={() => onOpen(tile.print.id)}
+                  aria-pressed={picking && picked.includes(tile.print.id)}
+                  onClick={() => (picking ? onTogglePrint(tile.print.id) : onOpen(tile.print.id))}
                   className="block shrink-0 text-left"
                   style={{ width: tile.width }}
                 >
                   <span
-                    className="block overflow-hidden bg-white shadow-[0_10px_24px_rgba(40,30,20,0.16)]"
+                    className={
+                      picking && picked.includes(tile.print.id)
+                        ? "block overflow-hidden bg-white shadow-[0_10px_24px_rgba(40,30,20,0.16)] ring-2 ring-[#a24b2c] ring-offset-2"
+                        : "block overflow-hidden bg-white shadow-[0_10px_24px_rgba(40,30,20,0.16)]"
+                    }
                     style={{ height: tile.height }}
                   >
                     <TileImage id={tile.print.id} />

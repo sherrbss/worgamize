@@ -22,7 +22,7 @@ export function PrintLibrary({
   const project = useProject();
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-4">
+    <div className="min-h-44 flex-1 overflow-y-auto px-4">
       <div className="sticky top-0 z-10 -mx-4 bg-[#f6f3ed] px-4 pt-4 pb-2">
         <div className="flex items-baseline justify-between gap-3">
           <p className="text-[11px] font-medium tracking-[0.14em] text-[#746d64] uppercase">Library</p>

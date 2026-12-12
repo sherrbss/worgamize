@@ -31,12 +31,16 @@ export function Designer() {
 function Shell() {
   const project = useProject();
   const catalog = useCatalog();
-  const projectRef = useRef(project);
-  const openIdRef = useRef<string | null>(null);
   const [surface, setSurface] = useState<"design" | "gallery" | "guide">("design");
   const [openId, setOpenId] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
   const [dropping, setDropping] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const projectRef = useRef(project);
+  const openIdRef = useRef<string | null>(null);
+  const surfaceRef = useRef(surface);
+  const pickingRef = useRef(picking);
   const showNotice = (message: string) => {
     setNotice(message);
     window.setTimeout(() => setNotice((current) => (current === message ? null : current)), 2600);
@@ -46,6 +50,8 @@ function Shell() {
   useLayoutEffect(() => {
     projectRef.current = project;
     openIdRef.current = openPrint?.id ?? null;
+    surfaceRef.current = surface;
+    pickingRef.current = picking;
   });
 
   useEffect(() => {
@@ -59,6 +65,19 @@ function Shell() {
       if (isTyping(event.target)) return;
       if (openIdRef.current) return;
       const api = projectRef.current;
+      if (event.key === "Escape") {
+        if (surfaceRef.current === "gallery" && pickingRef.current) {
+          event.preventDefault();
+          setPicking(false);
+          setPicked([]);
+          return;
+        }
+        if (api.selectedIds.length || api.area) {
+          event.preventDefault();
+          api.select(null);
+          return;
+        }
+      }
       const meta = event.metaKey || event.ctrlKey;
       if (meta && event.key.toLowerCase() === "z") {
         event.preventDefault();
@@ -83,9 +102,10 @@ function Shell() {
         api.setView("3d");
         return;
       }
-      if ((event.key === "Delete" || event.key === "Backspace") && api.selectedId) {
+      if ((event.key === "Delete" || event.key === "Backspace") && api.selectedIds.length) {
         event.preventDefault();
-        api.removeItem(api.selectedId);
+        if (api.selectedIds.length === 1) api.removeItem(api.selectedIds[0]);
+        else api.removePhotos(api.selectedIds);
         return;
       }
       if (!api.selectedId) return;
@@ -172,7 +192,25 @@ function Shell() {
         <>
           <Library openId={openId} onOpenPrint={setOpenId} />
           <main className="relative min-h-0 min-w-0">
-            {surface === "gallery" ? <Gallery onOpen={setOpenId} /> : project.view === "2d" ? <Canvas2D /> : <Canvas3D />}
+            {surface === "gallery" ? (
+              <Gallery
+                onOpen={setOpenId}
+                picking={picking}
+                picked={picked}
+                onTogglePicking={() => {
+                  setPicking((on) => {
+                    if (!on) setOpenId(null);
+                    else setPicked([]);
+                    return !on;
+                  });
+                }}
+                onTogglePrint={(id) => setPicked((current) => (current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id]))}
+              />
+            ) : project.view === "2d" ? (
+              <Canvas2D />
+            ) : (
+              <Canvas3D />
+            )}
             {surface === "design" ? <CanvasViewToggle /> : null}
             {dropping ? (
               <div className="pointer-events-none absolute inset-3 grid place-items-center rounded-2xl border-2 border-dashed border-[#a24b2c] bg-[#f6f3ed]/80 text-sm text-[#a24b2c]">
@@ -182,13 +220,30 @@ function Shell() {
             {notice ? <p className="absolute top-3 left-1/2 z-30 -translate-x-1/2 rounded-full bg-white px-3 py-1 text-xs text-[#a24b2c] shadow-sm">{notice}</p> : null}
           </main>
           <Inspector
-            libraryPrint={openPrint}
+            libraryPrint={picking ? null : openPrint}
             onLibraryClose={() => setOpenId(null)}
             onHangLibraryPrint={(print) => {
               const centerY = project.wall.height < 70 ? project.wall.height / 2 : 58;
               project.hangPrint(print, project.wall.width / 2, centerY);
               setOpenId(null);
               setSurface("design");
+            }}
+            picking={surface === "gallery" && picking ? picked : null}
+            onHangPicked={() => {
+              const prints = catalog.prints.filter((print) => picked.includes(print.id));
+              if (!prints.length) return;
+              project.hangPrints(prints);
+              setPicking(false);
+              setPicked([]);
+              setSurface("design");
+            }}
+            onDeletePicked={() => {
+              const ids = picked.filter((id) => catalog.prints.some((print) => print.id === id));
+              if (!ids.length) return;
+              const label = ids.length === 1 ? "this photo" : `${ids.length} photos`;
+              if (!window.confirm(`Delete ${label} from the library? Pieces already on the wall stay.`)) return;
+              for (const id of ids) catalog.removePrint(id);
+              setPicked([]);
             }}
           />
           {openPrint ? <PrintStage print={openPrint} onClose={() => setOpenId(null)} /> : null}

@@ -1,5 +1,7 @@
 export type Unit = "in" | "cm";
 export type ViewMode = "2d" | "3d";
+export type WallShape = "single" | "l-left" | "l-right" | "u";
+export type WallRole = "left" | "back" | "right";
 export type FrameStyle = "none" | "black" | "oak" | "white";
 export type PaneLayout = "1" | "2" | "4" | "6";
 
@@ -30,6 +32,7 @@ export type PhotoItem = ItemBase & {
   frame: FrameStyle;
   framed: boolean;
   mat: boolean;
+  locked: boolean;
 };
 
 export type LibraryPhoto = {

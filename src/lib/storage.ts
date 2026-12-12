@@ -1,4 +1,5 @@
-import { DEFAULT_WALL, type FrameStyle, type Unit, type ViewMode, type Wall, type WallItem } from "./types";
+import { segmentName } from "./room";
+import { DEFAULT_WALL, type FrameStyle, type Unit, type ViewMode, type Wall, type WallItem, type WallRole, type WallShape } from "./types";
 
 export const LEGACY_PROJECT_KEY = "worgamize.wall.v1";
 
@@ -15,9 +16,27 @@ export type SavedWall = SavedProject & {
   name: string;
 };
 
+export type SavedSegment = {
+  id: string;
+  role: WallRole;
+  name: string;
+  wall: Wall;
+  items: WallItem[];
+};
+
+export type SavedProjectFile = {
+  id: string;
+  name: string;
+  shape: WallShape;
+  unit: Unit;
+  showGaps: boolean;
+  view: ViewMode;
+  walls: SavedSegment[];
+};
+
 export type SavedWorkspace = {
   activeId: string;
-  walls: SavedWall[];
+  projects: SavedProjectFile[];
 };
 
 export type LegacyPhoto = Omit<WallItem & { type: "photo" }, "assetId"> & { src: string };
@@ -36,16 +55,79 @@ export function readLegacyProject(): LegacyProject | null {
 
 export function parseWorkspace(value: unknown): SavedWorkspace | null {
   if (!value || typeof value !== "object") return null;
-  const record = value as { activeId?: unknown; walls?: unknown };
+  const record = value as { activeId?: unknown; projects?: unknown; walls?: unknown };
+  if (Array.isArray(record.projects)) {
+    const projects = record.projects.map(parseProjectFile).filter((project): project is SavedProjectFile => project != null);
+    if (!projects.length) return null;
+    const activeId = typeof record.activeId === "string" && projects.some((project) => project.id === record.activeId) ? record.activeId : projects[0].id;
+    return { activeId, projects };
+  }
   if (Array.isArray(record.walls)) {
     const walls = record.walls.map(parseSavedWall).filter((wall): wall is SavedWall => wall != null);
     if (!walls.length) return null;
-    const activeId = typeof record.activeId === "string" && walls.some((wall) => wall.id === record.activeId) ? record.activeId : walls[0].id;
-    return { activeId, walls };
+    const projects = walls.map(projectFromWall);
+    const activeId = typeof record.activeId === "string" && projects.some((project) => project.id === record.activeId) ? record.activeId : projects[0].id;
+    return { activeId, projects };
   }
   const single = parseProject(value);
   if (!single) return null;
-  return { activeId: "wall", walls: [{ ...single, id: "wall", name: "The wall" }] };
+  return { activeId: "wall", projects: [projectFromWall({ ...single, id: "wall", name: "The wall" })] };
+}
+
+function projectFromWall(wall: SavedWall): SavedProjectFile {
+  return {
+    id: wall.id,
+    name: wall.name,
+    shape: "single",
+    unit: wall.unit,
+    showGaps: wall.showGaps,
+    view: wall.view,
+    walls: [
+      {
+        id: wall.id,
+        role: "back",
+        name: "Wall",
+        wall: wall.wall,
+        items: wall.items,
+      },
+    ],
+  };
+}
+
+function parseProjectFile(value: unknown): SavedProjectFile | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as { id?: unknown; name?: unknown; shape?: unknown; unit?: unknown; showGaps?: unknown; view?: unknown; walls?: unknown };
+  const shape = parseShape(raw.shape);
+  const roles = shape === "u" ? (["left", "back", "right"] as const) : shape === "l-left" ? (["left", "back"] as const) : shape === "l-right" ? (["back", "right"] as const) : (["back"] as const);
+  const parsed = Array.isArray(raw.walls) ? raw.walls.map((wall, index) => parseSegment(wall, roles[Math.min(index, roles.length - 1)])).filter((wall): wall is SavedSegment => wall != null) : [];
+  const walls = roles.map((role) => parsed.find((wall) => wall.role === role)).filter((wall): wall is SavedSegment => wall != null);
+  if (!walls.length) return null;
+  const id = typeof raw.id === "string" && raw.id.trim() ? raw.id : "wall";
+  const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 48) : "The wall";
+  return {
+    id,
+    name,
+    shape,
+    unit: raw.unit === "cm" ? "cm" : "in",
+    showGaps: raw.showGaps !== false,
+    view: raw.view === "3d" ? "3d" : "2d",
+    walls: walls.map((wall) => ({ ...wall, name: wall.name || segmentName(wall.role, shape) })),
+  };
+}
+
+function parseShape(value: unknown): WallShape {
+  if (value === "l-left" || value === "l-right" || value === "u" || value === "single") return value;
+  return "single";
+}
+
+function parseSegment(value: unknown, fallbackRole: WallRole): SavedSegment | null {
+  const project = parseProject(value);
+  if (!project || !value || typeof value !== "object") return null;
+  const raw = value as { id?: unknown; role?: unknown; name?: unknown };
+  const role = raw.role === "left" || raw.role === "right" || raw.role === "back" ? raw.role : fallbackRole;
+  const id = typeof raw.id === "string" && raw.id.trim() ? raw.id : role;
+  const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 48) : segmentName(role, "u");
+  return { id, role, name, wall: project.wall, items: project.items };
 }
 
 export function parseProject(value: unknown): SavedProject | null {

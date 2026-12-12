@@ -122,15 +122,23 @@ async function migrateWall(srcToId: Map<string, string>): Promise<{ persist: boo
     }
     await saveProjectRecord({
       activeId: "wall",
-      walls: [
+      projects: [
         {
           id: "wall",
           name: "The wall",
-          wall: legacy.wall,
-          items,
+          shape: "single",
           unit: legacy.unit,
           showGaps: legacy.showGaps,
           view: legacy.view,
+          walls: [
+            {
+              id: "wall",
+              role: "back",
+              name: "Wall",
+              wall: legacy.wall,
+              items,
+            },
+          ],
         },
       ],
     });
@@ -161,6 +169,7 @@ async function hangablePhoto(item: LegacyPhoto, srcToId: Map<string, string>): P
       framed: typeof item.framed === "boolean" ? item.framed : frameOrDefault(item.frame) !== "none",
       frame: frameOrDefault(item.frame),
       mat: (typeof item.framed === "boolean" ? item.framed : frameOrDefault(item.frame) !== "none") && item.mat !== false,
+      locked: item.locked === true,
       x: item.x,
       y: item.y,
       width: item.width,

@@ -1,83 +1,60 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { previewUrl } from "@/lib/assets";
 import { useCatalog } from "@/lib/catalog";
 import { formatFeet, formatLength, formatPair, itemLabel } from "@/lib/geometry";
+import { shapeLabel } from "@/lib/room";
 import { useProject } from "@/lib/project";
-import { WALL_COLORS, type WallItem } from "@/lib/types";
+import { WALL_COLORS, type WallItem, type WallShape } from "@/lib/types";
+import { ArrangePrints, LockGlyph } from "./ArrangePrints";
 import { PieceFace } from "./faces";
 import { PrintLibrary } from "./PrintLibrary";
 import { LengthField, cn } from "./ui";
 
-function WallMenu() {
+const SHAPES: { value: WallShape; label: string }[] = [
+  { value: "single", label: "Single" },
+  { value: "l-left", label: "L left" },
+  { value: "l-right", label: "L right" },
+  { value: "u", label: "U" },
+];
+
+function ProjectList({ onOpen }: { onOpen: () => void }) {
   const project = useProject();
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointer = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("pointerdown", onPointer);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("pointerdown", onPointer);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
   return (
-    <div ref={rootRef} className="relative">
+    <div className="px-4 pt-4">
+      <p className="font-display text-[1.7rem] leading-none text-[#221f1b]">Projects</p>
+      <p className="mt-2 text-sm leading-5 text-[#746d64]">A project is a room. Its walls can stand alone, or join as an L or a U.</p>
+      <ul className="mt-4 flex flex-col gap-1">
+        {project.projects.map((entry) => {
+          const active = entry.id === project.activeProjectId;
+          return (
+            <li key={entry.id}>
+              <button
+                type="button"
+                onClick={() => {
+                  project.switchProject(entry.id);
+                  onOpen();
+                }}
+                className={cn("w-full rounded-lg px-2.5 py-2 text-left", active ? "bg-[#f6e6dc]" : "hover:bg-[#ece7de]")}
+              >
+                <span className="block truncate text-sm text-[#221f1b]">{entry.name}</span>
+                <span className="block text-xs text-[#746d64]">{shapeLabel(entry.shape)}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
       <button
         type="button"
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        className="flex max-w-full items-center gap-1.5 font-display text-[1.7rem] leading-none text-[#221f1b]"
-        onClick={() => setOpen((current) => !current)}
+        className="mt-3 w-full rounded-full bg-[#221f1b] px-3 py-2 text-sm text-[#f6f3ed] hover:bg-[#3a342c]"
+        onClick={() => {
+          project.newProject();
+          onOpen();
+        }}
       >
-        <span className="truncate">{project.wallName}</span>
-        <svg viewBox="0 0 12 12" aria-hidden="true" className="mt-1 h-3 w-3 shrink-0">
-          <path d="M2.2 4.4 6 8.2l3.8-3.8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        New project
       </button>
-      {open ? (
-        <div role="listbox" aria-label="Walls" className="absolute top-full left-0 z-30 mt-2 w-56 rounded-xl bg-white p-1 shadow-[0_12px_32px_rgba(40,30,20,0.16)] ring-1 ring-black/5">
-          {project.walls.map((wall) => {
-            const active = wall.id === project.activeWallId;
-            return (
-              <button
-                key={wall.id}
-                type="button"
-                role="option"
-                aria-selected={active}
-                className={cn("flex w-full items-center rounded-lg px-2.5 py-2 text-left text-sm text-[#221f1b]", active ? "bg-[#f6e6dc]" : "hover:bg-[#f6f3ed]")}
-                onClick={() => {
-                  project.switchWall(wall.id);
-                  setOpen(false);
-                }}
-              >
-                <span className="truncate">{wall.name}</span>
-              </button>
-            );
-          })}
-          <div className="my-1 border-t border-[#e3ddd3]" />
-          <button
-            type="button"
-            className="flex w-full items-center rounded-lg px-2.5 py-2 text-left text-sm text-[#221f1b] hover:bg-[#f6f3ed]"
-            onClick={() => {
-              project.newWall();
-              setOpen(false);
-            }}
-          >
-            New wall
-          </button>
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -87,6 +64,8 @@ export function Library({ openId, onOpenPrint }: { openId: string | null; onOpen
   const catalog = useCatalog();
   const inputRef = useRef<HTMLInputElement>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [browsing, setBrowsing] = useState(false);
+  const activeSegment = project.segments.find((segment) => segment.id === project.activeSegmentId) ?? project.segments[0];
 
   async function onFiles(files: File[]) {
     const result = await catalog.addFiles(files);
@@ -103,14 +82,71 @@ export function Library({ openId, onOpenPrint }: { openId: string | null; onOpen
     window.setTimeout(() => setNotice((current) => (current === message ? null : current)), 2600);
   }
 
+  if (browsing) {
+    return (
+      <aside className="flex h-full min-h-0 flex-col overflow-hidden border-r border-[#e3ddd3] bg-[#f6f3ed]">
+        <div className="min-h-0 flex-1 overflow-y-auto pb-4">
+          <ProjectList onOpen={() => setBrowsing(false)} />
+        </div>
+      </aside>
+    );
+  }
+
   return (
-    <aside className="flex h-full min-h-0 flex-col border-r border-[#e3ddd3] bg-[#f6f3ed]">
+    <aside className="flex h-full min-h-0 flex-col overflow-hidden border-r border-[#e3ddd3] bg-[#f6f3ed]">
       <div className="shrink-0 px-4 pt-4">
-        <WallMenu />
-        <p className="mt-2 text-sm leading-5 text-[#746d64]">Width and height of the wall you’re hanging on.</p>
+        <p className="text-xs text-[#746d64]">
+          <button type="button" className="text-[#a24b2c] underline-offset-2 hover:underline" onClick={() => setBrowsing(true)}>
+            Projects
+          </button>
+          <span> / </span>
+          <span className="text-[#221f1b]">{project.projectName}</span>
+        </p>
+        <h2 className="mt-1 truncate font-display text-[1.7rem] leading-none text-[#221f1b]">{project.projectName}</h2>
+        <div className="mt-4">
+          <span className="mb-1 block text-[10px] font-medium tracking-[0.14em] text-[#746d64] uppercase">Shape</span>
+          <div role="group" aria-label="Shape" className="grid grid-cols-4 gap-1">
+            {SHAPES.map((shape) => {
+              const active = shape.value === project.shape;
+              return (
+                <button
+                  key={shape.value}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => project.setShape(shape.value)}
+                  className={cn("rounded-md px-1 py-1 text-xs", active ? "bg-[#221f1b] text-[#f6f3ed]" : "bg-[#ece7de] text-[#221f1b] hover:bg-[#e3ddd3]")}
+                >
+                  {shape.label}
+                </button>
+              );
+            })}
+          </div>
+          <p className="mt-1 text-xs leading-4 text-[#746d64]">{shapeLabel(project.shape)}. The plan shows the walls side by side. The room joins them.</p>
+        </div>
+        {project.segments.length > 1 ? (
+          <div className="mt-3 flex gap-1">
+            {project.segments.map((segment) => {
+              const active = segment.id === project.activeSegmentId;
+              return (
+                <button
+                  key={segment.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => project.selectSegment(segment.id)}
+                  className={cn("rounded-full px-2.5 py-1 text-xs", active ? "bg-[#221f1b] text-[#f6f3ed]" : "bg-[#ece7de] text-[#221f1b] hover:bg-[#e3ddd3]")}
+                >
+                  {segment.name}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+        <p className="mt-2 text-sm leading-5 text-[#746d64]">
+          Width and height of {project.segments.length > 1 ? `the ${activeSegment?.name.toLowerCase()} wall` : "the wall you’re hanging on"}.
+        </p>
         <div className="mt-4 grid grid-cols-2 gap-2">
-          <LengthField key={`${project.activeWallId}-width`} label="Width" inches={project.wall.width} min={24} max={480} onChange={(width) => project.setWall({ width })} />
-          <LengthField key={`${project.activeWallId}-height`} label="Height" inches={project.wall.height} min={24} max={480} onChange={(height) => project.setWall({ height })} />
+          <LengthField key={`${project.activeProjectId}-${project.activeSegmentId}-width`} label="Width" inches={project.wall.width} min={24} max={480} onChange={(width) => project.setWall({ width })} />
+          <LengthField key={`${project.activeProjectId}-${project.activeSegmentId}-height`} label="Height" inches={project.wall.height} min={24} max={480} onChange={(height) => project.setWall({ height })} />
         </div>
         {project.unit === "in" ? (
           <p className="mt-2 text-xs text-[#746d64]">
@@ -226,23 +262,26 @@ export function Library({ openId, onOpenPrint }: { openId: string | null; onOpen
         {notice ? <p className="mt-2 text-xs leading-5 text-[#a24b2c]">{notice}</p> : null}
       </div>
       <PrintLibrary openId={openId} onOpen={onOpenPrint} onUpload={() => inputRef.current?.click()} />
-      <div className="max-h-[34%] min-h-0 overflow-y-auto border-t border-[#e3ddd3] px-4 py-3">
+      <ArrangePrints>
+      <div className="border-t border-[#e3ddd3] px-4 py-3">
         <div className="flex items-baseline justify-between">
           <p className="text-[11px] font-medium tracking-[0.14em] text-[#746d64] uppercase">On the wall</p>
-          <span className="text-xs text-[#746d64]">{project.items.length}</span>
+          <span className="text-xs text-[#746d64]">{project.allItems.length}</span>
         </div>
-        {project.items.length === 0 ? (
+        {project.allItems.length === 0 ? (
           <p className="mt-3 text-sm leading-5 text-[#746d64]">Nothing hung yet. Drag a print from the library, or add a piece.</p>
         ) : (
           <ul className="mt-2 flex flex-col gap-1">
-            {[...project.items].reverse().map((item) => (
-              <li key={item.id}>
+            {[...project.allItems].reverse().map((item) => { 
+              const segment = project.segments.find((entry) => entry.items.some((piece) => piece.id === item.id));
+              return (
+              <li key={item.id} className="flex items-center gap-0.5">
                 <button
                   type="button"
                   onClick={() => project.select(item.id)}
                   className={cn(
-                    "flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left",
-                    item.id === project.selectedId ? "bg-[#f6e6dc]" : "hover:bg-[#ece7de]",
+                    "flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left",
+                    item.id === project.selectedId || project.selectedIds.includes(item.id) ? "bg-[#f6e6dc]" : "hover:bg-[#ece7de]",
                   )}
                 >
                   <Thumbnail item={item} />
@@ -252,17 +291,21 @@ export function Library({ openId, onOpenPrint }: { openId: string | null; onOpen
                       {item.type === "shelf" || item.type === "cabinet" || item.type === "blank"
                         ? `${formatPair(item.width, item.height, project.unit)} · ${formatLength(item.depth, project.unit)} deep`
                         : formatPair(item.width, item.height, project.unit)}
+                      {project.segments.length > 1 && segment ? ` · ${segment.name}` : ""}
                     </span>
                   </span>
                 </button>
+                <WallLock item={item} />
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
       </div>
-      <div className="border-t border-[#e3ddd3] px-4 py-3">
+      </ArrangePrints>
+      <div className="shrink-0 border-t border-[#e3ddd3] px-4 py-3">
         <div className="flex items-center justify-between gap-3">
-          <p className="text-xs leading-5 text-[#746d64]">Prints and these walls stay in this browser.</p>
+          <p className="text-xs leading-5 text-[#746d64]">Prints and these projects stay in this browser.</p>
           <button
             type="button"
             className="shrink-0 text-xs text-[#746d64] underline-offset-2 hover:text-[#221f1b] hover:underline disabled:opacity-40"
@@ -277,6 +320,36 @@ export function Library({ openId, onOpenPrint }: { openId: string | null; onOpen
         {project.persistWarning ? <p className="mt-1 text-xs leading-5 text-[#a24b2c]">{project.persistWarning}</p> : null}
       </div>
     </aside>
+  );
+}
+
+function WallLock({ item }: { item: WallItem }) {
+  const project = useProject();
+  if (item.type !== "photo") {
+    return (
+      <span title="Stays put when you randomize" className="grid h-8 w-8 shrink-0 place-items-center text-[#746d64]">
+        <LockGlyph />
+      </span>
+    );
+  }
+  const locked = item.locked;
+  return (
+    <button
+      type="button"
+      aria-label={locked ? `Unlock ${item.name}` : `Lock ${item.name}`}
+      aria-pressed={locked}
+      title={locked ? "Unlock" : "Lock"}
+      onClick={() => {
+        project.commit();
+        project.updateItem(item.id, { locked: !locked });
+      }}
+      className={cn(
+        "grid h-8 w-8 shrink-0 place-items-center rounded-full",
+        locked ? "bg-[#221f1b] text-[#f6f3ed]" : "text-[#746d64] hover:bg-[#ece7de] hover:text-[#221f1b]",
+      )}
+    >
+      <LockGlyph />
+    </button>
   );
 }
 
